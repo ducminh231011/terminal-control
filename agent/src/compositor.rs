@@ -33,9 +33,10 @@ impl CompositorAdapter {
         cwd: &Path,
         environment: &HashMap<String, String>,
         tmux_bin: &str,
+        tmux_socket: Option<&str>,
     ) -> Result<()> {
         let terminal = detect_terminal(environment)?;
-        let (program, args) = terminal_command(&terminal, session, tmux_bin);
+        let (program, args) = terminal_command(&terminal, session, tmux_bin, tmux_socket);
         let mut command = Command::new(program);
         command.args(args).current_dir(cwd).envs(environment);
         command
@@ -85,18 +86,27 @@ fn which(command: &str, path_override: Option<&str>) -> Option<PathBuf> {
     None
 }
 
-fn terminal_command(path: &str, session: &str, tmux_bin: &str) -> (String, Vec<String>) {
+fn terminal_command(
+    path: &str,
+    session: &str,
+    tmux_bin: &str,
+    tmux_socket: Option<&str>,
+) -> (String, Vec<String>) {
     let name = Path::new(path)
         .file_name()
         .and_then(|value| value.to_str())
         .unwrap_or(path);
     let tmux_args = || {
-        vec![
-            tmux_bin.to_owned(),
+        let mut args = vec![tmux_bin.to_owned()];
+        if let Some(socket) = tmux_socket {
+            args.extend(["-L".to_owned(), socket.to_owned()]);
+        }
+        args.extend([
             "attach-session".to_owned(),
             "-t".to_owned(),
             session.to_owned(),
-        ]
+        ]);
+        args
     };
     match name {
         "kitty" => {

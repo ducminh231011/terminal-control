@@ -10,6 +10,28 @@ export type Session = {
   status: string;
   local_window_open: boolean;
   managed: boolean;
+  tmux_socket?: string;
+};
+
+export type LocalTerminal = {
+  id: string;
+  tty: string;
+  title: string;
+  app_id: string;
+  emulator: string;
+  command: string;
+  shell: string;
+  cwd: string;
+  pid: number;
+  foreground_pid: number;
+  window_id?: number;
+  workspace_id?: number;
+  focused: boolean;
+  attachable: boolean;
+};
+
+export type TerminalPreferences = {
+  open_locally_on_create: boolean;
 };
 
 type AgentResponse<T> = {
@@ -40,6 +62,18 @@ export class AgentClient {
 
   async list(): Promise<Session[]> {
     return this.request<Session[]>({ type: "list" });
+  }
+
+  async listLocalTerminals(): Promise<LocalTerminal[]> {
+    return this.request<LocalTerminal[]>({ type: "list_local_terminals" });
+  }
+
+  async preferences(): Promise<TerminalPreferences> {
+    return this.request<TerminalPreferences>({ type: "get_preferences" });
+  }
+
+  async setPreferences(openLocallyOnCreate: boolean): Promise<TerminalPreferences> {
+    return this.request<TerminalPreferences>({ type: "set_preferences", open_locally_on_create: openLocallyOnCreate });
   }
 
   async create(name?: string, cwd?: string): Promise<Session> {

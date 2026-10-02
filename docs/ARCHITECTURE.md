@@ -7,8 +7,9 @@ Controlweb is a self-hosted browser terminal workspace split across a native hos
 - **Frontend:** React, TypeScript, Vite, xterm.js, and the FitAddon. The browser keeps only terminal presentation and sends terminal bytes over WebSocket.
 - **Web backend:** A Node.js HTTP/WebSocket server in Docker. It authenticates requests, validates origins, exposes session metadata actions, and proxies terminal frames to the Unix socket.
 - **Host agent:** A Rust process running as the normal desktop user. It owns tmux lifecycle, attaches tmux clients through real PTYs, resizes PTYs, stores application metadata, and launches a local terminal emulator.
+- **Host shell semantics:** The user service does not set `NoNewPrivileges`; shells created through ControlWeb retain the normal user's Unix privilege semantics, including ordinary `sudo` authentication. The agent itself remains an unprivileged user process and never stores or supplies sudo credentials.
 - **Unix socket:** A project-owned runtime directory with restrictive permissions is mounted into Docker. The web service resolves the socket path on each connection, so an agent restart that replaces `agent.sock` is visible without recreating the container. Docker receives no broad host filesystem, Docker socket, host PID namespace, or privileged capabilities.
-- **tmux model:** ControlWeb-created terminals use `webterm-<id>` sessions, while the agent also discovers every tmux session owned by the current host user. Browser connections, local windows, and manual SSH clients can attach to the same tmux session.
+- **tmux model:** ControlWeb-created terminals use `webterm-<id>` sessions on a ControlWeb-specific tmux socket, while the agent also discovers sessions on both that socket and the user's default tmux socket. Browser connections, local windows, and manual SSH clients can attach to the same tmux session.
 - **tmux executable:** The installer uses the executable backing an already-running user tmux server when one exists. This prevents an incompatible client/server pair, such as a system tmux client talking to a project-local tmux server, from producing `open terminal failed: not a terminal`.
 
 ## Terminal flow
@@ -19,6 +20,8 @@ Controlweb is a self-hosted browser terminal workspace split across a native hos
 4. PTY output is base64 encoded as agent frames and forwarded to xterm.js over WebSocket.
 5. Browser input and resize frames travel in the reverse direction.
 6. Closing a browser WebSocket closes only that tmux client; tmux keeps the shell and child processes alive.
+
+ControlWeb-created sessions use the dedicated `controlweb` tmux socket so a stale tmux server started under an older service environment cannot impose `NoNewPrivs` on newly-created shells. Existing default-socket sessions remain discoverable and attachable without being migrated or destroyed. A shell that was already created while the old service had `NoNewPrivileges` enabled retains that irreversible kernel attribute; the agent does not destroy it, so a newly created session is required for normal `sudo` semantics in that legacy shell.
 
 The frontend fits each visible terminal container and sends a debounced resize only after xterm.js reports valid dimensions. A visible, focused, or newly attached browser marks its resize as active; hidden tabs do not continually overwrite the active client's size. The agent applies the PTY `TIOCSWINSZ` equivalent and uses tmux's supported `window-size latest` policy, explicitly selecting the active ControlWeb client before applying its resize. tmux has one shared window size for a session, so simultaneous clients cannot have independent pane grids; the most recently active client wins and other clients render the shared window within their viewport.
 
@@ -42,7 +45,9 @@ For systemd user operation, graphical variables are not hardcoded into the unit.
 
 ## Session discovery
 
-The host agent queries the current user's tmux server for every session. ControlWeb-created sessions are marked `Managed`; sessions that already existed are marked `External` and use a stable derived API identifier. External sessions can be attached to or opened locally immediately, but must be explicitly imported before rename or termination. The browser polls the authoritative list periodically and refreshes it after authentication, websocket reconnect, and agent reconnect. Ordinary terminal-emulator processes outside tmux are not attachable because ControlWeb does not own their PTYs.
+The host agent queries both the ControlWeb-specific and default tmux sockets for every session. ControlWeb-created sessions are marked `Managed`; sessions that already existed are marked `External` and use a stable derived API identifier. External sessions can be attached to or opened locally immediately, but must be explicitly imported before rename or termination. The browser polls the authoritative list periodically and refreshes it after authentication, websocket reconnect, and agent reconnect.
+
+The agent also performs a read-only `/proc` inventory of user-owned processes with controlling `/dev/pts/*` terminals, excludes tmux pane/client PTYs, and enriches entries with Niri window metadata when available. These `Local only` entries cannot be safely attached retroactively because ControlWeb does not own their PTY or process context. They are informational and have no destructive controls.
 
 A missing or unusable tmux executable is returned as a structured `tmux_unavailable` dependency error and is never presented as an empty session list.
 

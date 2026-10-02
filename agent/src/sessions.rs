@@ -1,4 +1,5 @@
 use crate::compositor::CompositorAdapter;
+use crate::inventory::LocalTerminal;
 use crate::protocol::{AttachInput, AttachOutput, MAX_AGENT_FRAME_BYTES};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
@@ -57,6 +58,8 @@ pub struct SessionMetadata {
     pub local_window_open: bool,
     #[serde(default = "default_managed")]
     pub managed: bool,
+    #[serde(default)]
+    pub tmux_socket: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -64,109 +67,129 @@ struct MetadataFile {
     sessions: HashMap<String, SessionMetadata>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TerminalPreferences {
+    #[serde(default = "default_open_locally_on_create")]
+    pub open_locally_on_create: bool,
+}
+
+impl Default for TerminalPreferences {
+    fn default() -> Self {
+        Self {
+            open_locally_on_create: true,
+        }
+    }
+}
+
 pub struct SessionManager {
     state_path: PathBuf,
+    preferences_path: PathBuf,
     tmux_bin: String,
+    control_socket: String,
     metadata: Mutex<MetadataFile>,
+    preferences: Mutex<TerminalPreferences>,
     metadata_write: tokio::sync::Mutex<()>,
 }
 
 impl SessionManager {
-    pub async fn new(state_dir: PathBuf, tmux_bin: String) -> Result<Self> {
+    pub async fn new(state_dir: PathBuf, tmux_bin: String, control_socket: String) -> Result<Self> {
         tokio::fs::create_dir_all(&state_dir).await?;
         let state_path = state_dir.join("sessions.json");
+        let preferences_path = state_dir.join("preferences.json");
         let metadata = match tokio::fs::read_to_string(&state_path).await {
             Ok(content) => serde_json::from_str(&content).context("decode session metadata")?,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => MetadataFile::default(),
             Err(error) => return Err(error.into()),
         };
+        let preferences = match tokio::fs::read_to_string(&preferences_path).await {
+            Ok(content) => serde_json::from_str(&content).context("decode terminal preferences")?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                TerminalPreferences::default()
+            }
+            Err(error) => return Err(error.into()),
+        };
         Ok(Self {
             state_path,
+            preferences_path,
             tmux_bin,
+            control_socket,
             metadata: Mutex::new(metadata),
+            preferences: Mutex::new(preferences),
             metadata_write: tokio::sync::Mutex::new(()),
         })
     }
 
     pub async fn list(&self) -> Result<Vec<SessionMetadata>> {
         self.ensure_tmux_available().await?;
-        let output = self
-            .run_tmux(&[
-                "list-sessions",
-                "-F",
-                "#{session_name}\t#{session_created}\t#{session_attached}\t#{session_path}",
-            ])
-            .await?;
         let mut live = HashMap::new();
-        if output.status.success() {
-            for line in String::from_utf8_lossy(&output.stdout).lines() {
-                let fields: Vec<&str> = line.splitn(4, '\t').collect();
-                if fields.len() != 4 || fields[0].is_empty() {
-                    continue;
+        for socket in [None, Some(self.control_socket.as_str())] {
+            let output = self
+                .run_tmux_on(
+                    socket,
+                    &[
+                        "list-sessions",
+                        "-F",
+                        "#{session_name}\t#{session_created}\t#{session_attached}\t#{session_path}",
+                    ],
+                )
+                .await?;
+            if output.status.success() {
+                for line in String::from_utf8_lossy(&output.stdout).lines() {
+                    let fields: Vec<&str> = line.splitn(4, '\t').collect();
+                    if fields.len() != 4 || fields[0].is_empty() {
+                        continue;
+                    }
+                    let stored = self.metadata.lock().expect("session metadata mutex");
+                    let existing = stored
+                        .sessions
+                        .values()
+                        .find(|session| {
+                            session.tmux_session == fields[0]
+                                && session.tmux_socket.as_deref() == socket
+                        })
+                        .cloned();
+                    drop(stored);
+                    let (id, mut metadata) = match existing {
+                        Some(session) => (session.id.clone(), session),
+                        None => {
+                            let id = external_id(socket, fields[0]);
+                            (
+                                id.clone(),
+                                SessionMetadata {
+                                    id,
+                                    name: fields[0].to_owned(),
+                                    tmux_session: fields[0].to_owned(),
+                                    cwd: fields[3].to_owned(),
+                                    shell: default_shell(),
+                                    created_at: String::new(),
+                                    status: "detached".to_owned(),
+                                    local_window_open: false,
+                                    managed: false,
+                                    tmux_socket: socket.map(str::to_owned),
+                                },
+                            )
+                        }
+                    };
+                    let created_at = timestamp_to_rfc3339(fields[1]);
+                    metadata.created_at = if metadata.created_at.is_empty() {
+                        created_at
+                    } else {
+                        metadata.created_at
+                    };
+                    metadata.status = if fields[2] == "0" {
+                        "detached".to_owned()
+                    } else {
+                        "attached".to_owned()
+                    };
+                    metadata.cwd = fields[3].to_owned();
+                    live.insert(id, metadata);
                 }
-                let stored = self.metadata.lock().expect("session metadata mutex");
-                let existing = stored
-                    .sessions
-                    .values()
-                    .find(|session| session.tmux_session == fields[0])
-                    .cloned();
-                drop(stored);
-                let (id, mut metadata) = match existing {
-                    Some(session) => (session.id.clone(), session),
-                    None if fields[0].strip_prefix(PREFIX).is_some_and(valid_id) => {
-                        let id = fields[0].trim_start_matches(PREFIX).to_owned();
-                        (
-                            id.clone(),
-                            SessionMetadata {
-                                id,
-                                name: fields[0].to_owned(),
-                                tmux_session: fields[0].to_owned(),
-                                cwd: fields[3].to_owned(),
-                                shell: default_shell(),
-                                created_at: String::new(),
-                                status: "detached".to_owned(),
-                                local_window_open: false,
-                                managed: true,
-                            },
-                        )
-                    }
-                    None => {
-                        let id = external_id(fields[0]);
-                        (
-                            id.clone(),
-                            SessionMetadata {
-                                id,
-                                name: fields[0].to_owned(),
-                                tmux_session: fields[0].to_owned(),
-                                cwd: fields[3].to_owned(),
-                                shell: default_shell(),
-                                created_at: String::new(),
-                                status: "detached".to_owned(),
-                                local_window_open: false,
-                                managed: false,
-                            },
-                        )
-                    }
-                };
-                let created_at = timestamp_to_rfc3339(fields[1]);
-                metadata.created_at = if metadata.created_at.is_empty() {
-                    created_at
-                } else {
-                    metadata.created_at
-                };
-                metadata.status = if fields[2] == "0" {
-                    "detached".to_owned()
-                } else {
-                    "attached".to_owned()
-                };
-                metadata.cwd = fields[3].to_owned();
-                live.insert(id, metadata);
+            } else if !is_no_sessions(&output) {
+                bail!(
+                    "tmux could not list sessions: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                );
             }
-        } else if !is_no_sessions(&output) {
-            bail!(
-                "tmux could not list sessions: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            );
         }
         {
             let mut stored = self.metadata.lock().expect("session metadata mutex");
@@ -177,6 +200,27 @@ impl SessionManager {
         let mut sessions: Vec<_> = live.into_values().collect();
         sessions.sort_by(|left, right| left.created_at.cmp(&right.created_at));
         Ok(sessions)
+    }
+
+    pub async fn list_local_terminals(&self) -> Result<Vec<LocalTerminal>> {
+        self.ensure_tmux_available().await?;
+        Ok(crate::inventory::discover(
+            &self.tmux_bin,
+            &self.control_socket,
+        )?)
+    }
+
+    pub async fn preferences(&self) -> Result<TerminalPreferences> {
+        Ok(self.preferences.lock().expect("preferences mutex").clone())
+    }
+
+    pub async fn set_preferences(
+        &self,
+        preferences: TerminalPreferences,
+    ) -> Result<TerminalPreferences> {
+        *self.preferences.lock().expect("preferences mutex") = preferences.clone();
+        self.save_preferences().await?;
+        Ok(preferences)
     }
 
     pub async fn create(
@@ -193,7 +237,10 @@ impl SessionManager {
             bail!("configured shell does not exist: {shell}");
         }
         let output = self
-            .run_tmux(&["new-session", "-d", "-s", &tmux_session, "-c", &cwd, &shell])
+            .run_tmux_on(
+                Some(&self.control_socket),
+                &["new-session", "-d", "-s", &tmux_session, "-c", &cwd, &shell],
+            )
             .await?;
         if !output.status.success() {
             bail!(
@@ -211,6 +258,7 @@ impl SessionManager {
             status: "detached".to_owned(),
             local_window_open: false,
             managed: true,
+            tmux_socket: Some(self.control_socket.clone()),
         };
         self.metadata
             .lock()
@@ -247,7 +295,10 @@ impl SessionManager {
             bail!("external session must be imported before it can be terminated");
         }
         let output = self
-            .run_tmux(&["kill-session", "-t", &session.tmux_session])
+            .run_tmux_on(
+                session.tmux_socket.as_deref(),
+                &["kill-session", "-t", &session.tmux_session],
+            )
             .await?;
         if !output.status.success()
             && !String::from_utf8_lossy(&output.stderr).contains("can't find session")
@@ -291,6 +342,7 @@ impl SessionManager {
             Path::new(&session.cwd),
             &environment,
             &self.tmux_bin,
+            session.tmux_socket.as_deref(),
         )?;
         let mut metadata = session;
         metadata.local_window_open = true;
@@ -325,16 +377,29 @@ impl SessionManager {
             pixel_height: 0,
         })?;
         let mut command = CommandBuilder::new(&self.tmux_bin);
+        if let Some(socket) = session.tmux_socket.as_deref() {
+            command.arg("-L");
+            command.arg(socket);
+        }
         command.args(["attach-session", "-t", &session.tmux_session]);
         command.env("TERM", "xterm-256color");
         let mut child = pair.slave.spawn_command(command)?;
         let client_pid = child.process_id();
         drop(pair.slave);
         if session.managed {
-            set_latest_window_size(&self.tmux_bin, &session.tmux_session);
+            set_latest_window_size(
+                &self.tmux_bin,
+                session.tmux_socket.as_deref(),
+                &session.tmux_session,
+            );
         }
         if let Some(client_pid) = client_pid {
-            activate_tmux_client(&self.tmux_bin, &session.tmux_session, client_pid);
+            activate_tmux_client(
+                &self.tmux_bin,
+                session.tmux_socket.as_deref(),
+                &session.tmux_session,
+                client_pid,
+            );
         }
         let reader = pair.master.try_clone_reader()?;
         let mut writer_pty = pair.master.take_writer()?;
@@ -376,7 +441,7 @@ impl SessionManager {
                             })?;
                             if active {
                                 if let Some(client_pid) = client_pid {
-                                    activate_tmux_client(&self.tmux_bin, &session.tmux_session, client_pid);
+                                    activate_tmux_client(&self.tmux_bin, session.tmux_socket.as_deref(), &session.tmux_session, client_pid);
                                 }
                             }
                         }
@@ -386,7 +451,7 @@ impl SessionManager {
             }
         }
         if let Some(client_pid) = client_pid {
-            detach_tmux_client(&self.tmux_bin, client_pid);
+            detach_tmux_client(&self.tmux_bin, session.tmux_socket.as_deref(), client_pid);
         }
         drop(writer_pty);
         drop(master);
@@ -409,13 +474,26 @@ impl SessionManager {
     }
 
     async fn run_tmux(&self, args: &[&str]) -> Result<std::process::Output> {
+        self.run_tmux_on(None, args).await
+    }
+
+    async fn run_tmux_on(
+        &self,
+        socket: Option<&str>,
+        args: &[&str],
+    ) -> Result<std::process::Output> {
         let tmux_bin = self.tmux_bin.clone();
+        let socket = socket.map(str::to_owned);
         let args = args
             .iter()
             .map(|value| (*value).to_owned())
             .collect::<Vec<_>>();
         task::spawn_blocking(move || {
-            let output = std::process::Command::new(&tmux_bin)
+            let mut command = std::process::Command::new(&tmux_bin);
+            if let Some(socket) = socket {
+                command.args(["-L", &socket]);
+            }
+            let output = command
                 .args(args)
                 .stdin(Stdio::null())
                 .output()
@@ -452,6 +530,16 @@ impl SessionManager {
         let temp_path = self.state_path.with_extension("json.tmp");
         tokio::fs::write(&temp_path, content).await?;
         tokio::fs::rename(temp_path, &self.state_path).await?;
+        Ok(())
+    }
+
+    async fn save_preferences(&self) -> Result<()> {
+        let _write_guard = self.metadata_write.lock().await;
+        let content =
+            serde_json::to_vec_pretty(&*self.preferences.lock().expect("preferences mutex"))?;
+        let temp_path = self.preferences_path.with_extension("json.tmp");
+        tokio::fs::write(&temp_path, content).await?;
+        tokio::fs::rename(temp_path, &self.preferences_path).await?;
         Ok(())
     }
 }
@@ -494,18 +582,20 @@ async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, frame: &AttachOutput
     Ok(())
 }
 
-fn detach_tmux_client(tmux_bin: &str, client_pid: u32) {
-    if let Some(tty) = tmux_client_tty(tmux_bin, client_pid) {
-        let _ = std::process::Command::new(tmux_bin)
-            .args(["detach-client", "-t", &tty])
-            .status();
+fn detach_tmux_client(tmux_bin: &str, socket: Option<&str>, client_pid: u32) {
+    if let Some(tty) = tmux_client_tty(tmux_bin, socket, client_pid) {
+        let mut command = std::process::Command::new(tmux_bin);
+        add_socket_arg(&mut command, socket);
+        let _ = command.args(["detach-client", "-t", &tty]).status();
     }
 }
 
-fn activate_tmux_client(tmux_bin: &str, session: &str, client_pid: u32) {
+fn activate_tmux_client(tmux_bin: &str, socket: Option<&str>, session: &str, client_pid: u32) {
     for _ in 0..5 {
-        if let Some(tty) = tmux_client_tty(tmux_bin, client_pid) {
-            let result = std::process::Command::new(tmux_bin)
+        if let Some(tty) = tmux_client_tty(tmux_bin, socket, client_pid) {
+            let mut command = std::process::Command::new(tmux_bin);
+            add_socket_arg(&mut command, socket);
+            let result = command
                 .args(["switch-client", "-c", &tty, "-t", session])
                 .status();
             if result.is_ok_and(|status| status.success()) {
@@ -516,14 +606,18 @@ fn activate_tmux_client(tmux_bin: &str, session: &str, client_pid: u32) {
     }
 }
 
-fn set_latest_window_size(tmux_bin: &str, session: &str) {
-    let _ = std::process::Command::new(tmux_bin)
+fn set_latest_window_size(tmux_bin: &str, socket: Option<&str>, session: &str) {
+    let mut command = std::process::Command::new(tmux_bin);
+    add_socket_arg(&mut command, socket);
+    let _ = command
         .args(["set-option", "-t", session, "window-size", "latest"])
         .status();
 }
 
-fn tmux_client_tty(tmux_bin: &str, client_pid: u32) -> Option<String> {
-    let output = std::process::Command::new(tmux_bin)
+fn tmux_client_tty(tmux_bin: &str, socket: Option<&str>, client_pid: u32) -> Option<String> {
+    let mut command = std::process::Command::new(tmux_bin);
+    add_socket_arg(&mut command, socket);
+    let output = command
         .args(["list-clients", "-F", "#{client_pid}\t#{client_tty}"])
         .output()
         .ok()?;
@@ -536,8 +630,18 @@ fn tmux_client_tty(tmux_bin: &str, client_pid: u32) -> Option<String> {
         })
 }
 
+fn add_socket_arg(command: &mut std::process::Command, socket: Option<&str>) {
+    if let Some(socket) = socket {
+        command.args(["-L", socket]);
+    }
+}
+
 fn default_shell() -> String {
     env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned())
+}
+
+fn default_open_locally_on_create() -> bool {
+    true
 }
 
 fn validated_cwd(cwd: Option<String>) -> Result<String> {
@@ -579,8 +683,14 @@ fn default_managed() -> bool {
     true
 }
 
-fn external_id(session: &str) -> String {
+fn external_id(socket: Option<&str>, session: &str) -> String {
     let mut hash = 0xcbf29ce484222325_u64;
+    for byte in socket.unwrap_or("default").as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash ^= 0xff;
+    hash = hash.wrapping_mul(0x100000001b3);
     for byte in session.as_bytes() {
         hash ^= u64::from(*byte);
         hash = hash.wrapping_mul(0x100000001b3);
@@ -654,9 +764,10 @@ mod tests {
 
     #[test]
     fn external_ids_are_stable_and_safe() {
-        let first = external_id("manual-work");
-        assert_eq!(first, external_id("manual-work"));
+        let first = external_id(None, "manual-work");
+        assert_eq!(first, external_id(None, "manual-work"));
         assert!(valid_id(&first));
-        assert_ne!(first, external_id("other-work"));
+        assert_ne!(first, external_id(None, "other-work"));
+        assert_ne!(first, external_id(Some("controlweb"), "manual-work"));
     }
 }

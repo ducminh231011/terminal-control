@@ -1,10 +1,11 @@
 mod compositor;
+mod inventory;
 mod protocol;
 mod sessions;
 
 use anyhow::{Context, Result, bail};
 use protocol::{MAX_AGENT_FRAME_BYTES, Request, Response};
-use sessions::{SessionManager, error_code};
+use sessions::{SessionManager, TerminalPreferences, error_code};
 use std::env;
 use std::os::unix::fs::FileTypeExt;
 use std::path::PathBuf;
@@ -18,6 +19,7 @@ struct Config {
     state_dir: PathBuf,
     socket_path: PathBuf,
     tmux_bin: String,
+    tmux_socket: String,
 }
 
 impl Config {
@@ -28,11 +30,14 @@ impl Config {
             .map(PathBuf::from)
             .unwrap_or_else(|| runtime_dir.join("agent.sock"));
         let tmux_bin = env::var("WEBTERM_TMUX_BIN").unwrap_or_else(|_| "tmux".to_owned());
+        let tmux_socket =
+            env::var("WEBTERM_TMUX_SOCKET").unwrap_or_else(|_| "controlweb".to_owned());
         Ok(Self {
             runtime_dir,
             state_dir,
             socket_path,
             tmux_bin,
+            tmux_socket,
         })
     }
 }
@@ -73,7 +78,8 @@ async fn main() -> Result<()> {
     let listener = UnixListener::bind(&config.socket_path)
         .with_context(|| format!("bind agent socket {}", config.socket_path.display()))?;
     set_socket_permissions(&config.socket_path)?;
-    let manager = Arc::new(SessionManager::new(config.state_dir, config.tmux_bin).await?);
+    let manager =
+        Arc::new(SessionManager::new(config.state_dir, config.tmux_bin, config.tmux_socket).await?);
 
     loop {
         let (stream, _) = listener.accept().await?;
@@ -132,6 +138,17 @@ async fn handle_connection(stream: UnixStream, manager: Arc<SessionManager>) -> 
 
     let response = match request {
         Request::List => response_for_result(manager.list().await),
+        Request::ListLocalTerminals => response_for_result(manager.list_local_terminals().await),
+        Request::GetPreferences => response_for_result(manager.preferences().await),
+        Request::SetPreferences {
+            open_locally_on_create,
+        } => response_for_result(
+            manager
+                .set_preferences(TerminalPreferences {
+                    open_locally_on_create,
+                })
+                .await,
+        ),
         Request::Create { name, cwd } => response_for_result(manager.create(name, cwd).await),
         Request::Rename { id, name } => response_for_result(manager.rename(&id, name).await),
         Request::Kill { id } => response_for_result(manager.kill(&id).await),

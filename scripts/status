@@ -6,11 +6,13 @@ if [[ -f .env ]]; then
   source .env
   export PATH="$PATH:$(pwd)/.local/bin"
   tmux_bin="${WEBTERM_TMUX_BIN:-tmux}"
+  tmux_socket="${WEBTERM_TMUX_SOCKET:-controlweb}"
   docker compose --project-name controlweb --env-file .env ps
   printf 'agent service: '; systemctl --user is-active controlweb-agent.service 2>/dev/null || true
   printf 'agent socket: '; [[ -S "$WEBTERM_RUNTIME_DIR/agent.sock" ]] && echo present || echo absent
   printf 'tmux: '; "$tmux_bin" -V 2>&1 || true
   printf 'tmux sessions:\n'; "$tmux_bin" list-sessions -F '#{session_name} #{session_attached} attached' 2>/dev/null || true
+  printf 'ControlWeb tmux sessions:\n'; "$tmux_bin" -L "$tmux_socket" list-sessions -F '#{session_name} #{session_attached} attached' 2>/dev/null || true
 else
   echo ".env is missing; run make setup."
 fi

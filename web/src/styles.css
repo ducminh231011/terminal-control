@@ -11,7 +11,9 @@ button { cursor: pointer; }
 .new-button, .workspace-actions button, .login-card button { border: 1px solid #2e819c; background: #123342; color: #dff8ff; border-radius: 8px; padding: 10px 12px; font-weight: 650; }
 .secondary-button, .settings-button { border: 1px solid #34475a; background: #111c27; color: #cbd9e8; border-radius: 8px; padding: 8px 10px; font-size: 12px; }
 .session-list { display: flex; flex-direction: column; gap: 5px; overflow: auto; }
+.session-group-label { color: #63d7ff; font-size: 10px; font-weight: 800; letter-spacing: .14em; padding: 8px 9px 3px; }
 .session-item { display: flex; align-items: center; gap: 9px; text-align: left; color: #d9e2ef; border: 1px solid transparent; background: transparent; border-radius: 8px; padding: 11px 9px; min-width: 0; }
+.local-only { cursor: default; opacity: .82; }
 .session-item:hover { background: #14202c; }
 .session-item.selected { background: #183344; border-color: #2c7187; }
 .status-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: #667687; }

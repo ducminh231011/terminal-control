@@ -13,6 +13,21 @@ type Session = {
   status: string;
   local_window_open: boolean;
   managed: boolean;
+  tmux_socket?: string;
+};
+
+type LocalTerminal = {
+  id: string;
+  tty: string;
+  title: string;
+  app_id: string;
+  emulator: string;
+  command: string;
+  shell: string;
+  cwd: string;
+  pid: number;
+  focused: boolean;
+  attachable: boolean;
 };
 
 const appBase = location.pathname === "/terminal" || location.pathname.startsWith("/terminal/") ? "/terminal" : "";
@@ -56,12 +71,13 @@ export function App() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
   const [token, setToken] = useState("");
   const [sessions, setSessions] = useState<Session[]>([]);
+  const [localTerminals, setLocalTerminals] = useState<LocalTerminal[]>([]);
   const [selectedId, setSelectedId] = useState(() => localStorage.getItem("controlweb.selected") ?? "");
   const [error, setError] = useState("");
   const [dependencyError, setDependencyError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [autoOpenWeb, setAutoOpenWeb] = useState(() => storedBoolean("controlweb.auto_open_web", true));
-  const [openLocallyOnCreate, setOpenLocallyOnCreate] = useState(() => storedBoolean("controlweb.open_locally_on_create", false));
+  const [openLocallyOnCreate, setOpenLocallyOnCreate] = useState(true);
   const [directoryMode, setDirectoryMode] = useState(() => localStorage.getItem("controlweb.directory_mode") ?? "home");
   const [customDirectory, setCustomDirectory] = useState(() => localStorage.getItem("controlweb.custom_directory") ?? "");
   const [currentPassword, setCurrentPassword] = useState("");
@@ -70,8 +86,14 @@ export function App() {
 
   const refresh = useCallback(async (preferredId?: string) => {
     try {
-      const next = await api<Session[]>("/api/sessions");
+      const [next, local, preferences] = await Promise.all([
+        api<Session[]>("/api/sessions"),
+        api<LocalTerminal[]>("/api/local-terminals"),
+        api<{ open_locally_on_create: boolean }>("/api/preferences"),
+      ]);
       setSessions(next);
+      setLocalTerminals(local);
+      setOpenLocallyOnCreate(preferences.open_locally_on_create);
       setSelectedId((current) => {
         if (preferredId && next.some((session) => session.id === preferredId)) return preferredId;
         return next.some((session) => session.id === current) ? current : next[0]?.id ?? "";
@@ -96,7 +118,6 @@ export function App() {
   }, [authenticated, refresh]);
   useEffect(() => { if (selectedId) localStorage.setItem("controlweb.selected", selectedId); }, [selectedId]);
   useEffect(() => { localStorage.setItem("controlweb.auto_open_web", String(autoOpenWeb)); }, [autoOpenWeb]);
-  useEffect(() => { localStorage.setItem("controlweb.open_locally_on_create", String(openLocallyOnCreate)); }, [openLocallyOnCreate]);
   useEffect(() => { localStorage.setItem("controlweb.directory_mode", directoryMode); }, [directoryMode]);
   useEffect(() => { localStorage.setItem("controlweb.custom_directory", customDirectory); }, [customDirectory]);
 
@@ -155,6 +176,21 @@ export function App() {
     } catch (requestError) { setError(requestError instanceof Error ? requestError.message : "Unable to open local terminal"); }
   };
 
+  const updateOpenLocallyOnCreate = async (enabled: boolean) => {
+    const previous = openLocallyOnCreate;
+    setOpenLocallyOnCreate(enabled);
+    try {
+      const preferences = await api<{ open_locally_on_create: boolean }>("/api/preferences", {
+        method: "PATCH",
+        body: JSON.stringify({ open_locally_on_create: enabled }),
+      });
+      setOpenLocallyOnCreate(preferences.open_locally_on_create);
+    } catch (requestError) {
+      setOpenLocallyOnCreate(previous);
+      setError(requestError instanceof Error ? requestError.message : "Unable to save terminal preference");
+    }
+  };
+
   const importSession = async (session: Session) => {
     try {
       await api<Session>(`/api/sessions/${session.id}/import`, { method: "POST" });
@@ -187,7 +223,7 @@ export function App() {
   }
 
   const selected = sessions.find((session) => session.id === selectedId);
-  return <main className="app-shell"><aside className="sidebar"><div className="sidebar-head"><div><div className="brand">CONTROLWEB</div><div className="muted">Persistent host sessions</div></div><button className="new-button" onClick={() => void createSession()}>+ New Terminal</button><button className="secondary-button" onClick={() => void createSession(true)}>New Terminal…</button></div><div className="session-list">{sessions.map((session) => <button key={session.id} className={`session-item ${session.id === selectedId ? "selected" : ""}`} onClick={() => setSelectedId(session.id)}><span className={`status-dot ${session.status === "attached" ? "online" : ""}`} /><span className="session-copy"><strong>{session.name}</strong><small>{session.cwd}</small></span><span className="session-state">{session.managed ? "Managed" : "External"}</span></button>)}{sessions.length === 0 && <div className="empty">{dependencyError || <>No tmux sessions found.<br />Create one to get started.</>}</div>}</div><button className="settings-button" onClick={() => setSettingsOpen((open) => !open)}>Settings</button>{settingsOpen && <section className="settings-panel"><h2>Settings</h2><label><input type="checkbox" checked={autoOpenWeb} onChange={(event) => setAutoOpenWeb(event.target.checked)} /> Auto-open new terminal in web</label><label><input type="checkbox" checked={openLocallyOnCreate} onChange={(event) => setOpenLocallyOnCreate(event.target.checked)} /> Open locally when creating</label><label>Default initial directory<select value={directoryMode} onChange={(event) => setDirectoryMode(event.target.value)}><option value="home">Home</option><option value="last">Last used directory</option><option value="custom">Custom path</option></select></label>{directoryMode === "custom" && <input value={customDirectory} onChange={(event) => setCustomDirectory(event.target.value)} placeholder="/home/minh" /> }<button className="secondary-button" onClick={() => void createSession(true)}>New Terminal…</button><form onSubmit={(event) => void changePassword(event)}><h3>Change password</h3><input type="password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} placeholder="Current password" autoComplete="current-password" /><input type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} placeholder="New password" autoComplete="new-password" /><button type="submit">Update password</button>{passwordMessage && <div className="muted">{passwordMessage}</div>}</form><p className="muted">External tmux sessions are attachable. Import one before renaming or terminating it.</p></section>}</aside><section className="workspace">{selected ? <><header className="workspace-head"><div><h1>{selected.name}</h1><div className="session-meta">{selected.shell} · {selected.cwd} · {selected.managed ? "Managed" : "External"}</div></div><div className="workspace-actions"><button onClick={() => void openLocal(selected)}>Open locally</button>{selected.managed ? <><button onClick={() => void renameSession(selected)}>Rename</button><button className="danger" onClick={() => void killSession(selected)}>Terminate</button></> : <button onClick={() => void importSession(selected)}>Import / Manage</button>}</div></header><TerminalView key={selected.id} session={selected} onError={setError} onConnected={refreshSelected} /></> : <div className="welcome"><div className="brand">CONTROLWEB</div><h1>Your terminals, wherever you are.</h1><p>Create a persistent host terminal to begin.</p><button className="new-button" onClick={() => void createSession()}>+ New Terminal</button></div>}{error && <div className="toast error">{error}</div>}</section></main>;
+  return <main className="app-shell"><aside className="sidebar"><div className="sidebar-head"><div><div className="brand">CONTROLWEB</div><div className="muted">Persistent host sessions</div></div><button className="new-button" onClick={() => void createSession()}>+ New Terminal</button><button className="secondary-button" onClick={() => void createSession(true)}>New Terminal…</button></div><div className="session-list"><div className="session-group-label">ATTACHABLE</div>{sessions.map((session) => <button key={session.id} className={`session-item ${session.id === selectedId ? "selected" : ""}`} onClick={() => setSelectedId(session.id)}><span className={`status-dot ${session.status === "attached" ? "online" : ""}`} /><span className="session-copy"><strong>{session.name}</strong><small>{session.managed ? "Managed tmux" : "External tmux"} · {session.cwd}</small></span><span className="session-state">{session.managed ? "Managed" : "External"}</span></button>)}{sessions.length === 0 && <div className="empty">{dependencyError || <>No tmux sessions found.<br />Create one to get started.</>}</div>}{localTerminals.length > 0 && <><div className="session-group-label">LOCAL TERMINALS</div>{localTerminals.map((terminal) => <div key={terminal.id} className="session-item local-only"><span className="status-dot" /><span className="session-copy"><strong>{terminal.title}</strong><small>{terminal.emulator} · {terminal.command} · {terminal.tty} · {terminal.cwd}</small></span><span className="session-state">Local only</span></div>)}</>}</div><button className="settings-button" onClick={() => setSettingsOpen((open) => !open)}>Settings</button>{settingsOpen && <section className="settings-panel"><h2>Settings</h2><label><input type="checkbox" checked={autoOpenWeb} onChange={(event) => setAutoOpenWeb(event.target.checked)} /> Auto-open new terminal in web</label><label><input type="checkbox" checked={openLocallyOnCreate} onChange={(event) => void updateOpenLocallyOnCreate(event.target.checked)} /> Open locally when creating</label><label>Default initial directory<select value={directoryMode} onChange={(event) => setDirectoryMode(event.target.value)}><option value="home">Home</option><option value="last">Last used directory</option><option value="custom">Custom path</option></select></label>{directoryMode === "custom" && <input value={customDirectory} onChange={(event) => setCustomDirectory(event.target.value)} placeholder="/home/minh" /> }<button className="secondary-button" onClick={() => void createSession(true)}>New Terminal…</button><form onSubmit={(event) => void changePassword(event)}><h3>Change password</h3><input type="password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} placeholder="Current password" autoComplete="current-password" /><input type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} placeholder="New password" autoComplete="new-password" /><button type="submit">Update password</button>{passwordMessage && <div className="muted">{passwordMessage}</div>}</form><p className="muted">External tmux sessions are attachable. Local terminals outside tmux are informational only and cannot be safely attached retroactively.</p></section>}</aside><section className="workspace">{selected ? <><header className="workspace-head"><div><h1>{selected.name}</h1><div className="session-meta">{selected.shell} · {selected.cwd} · {selected.managed ? "Managed" : "External"}</div></div><div className="workspace-actions"><button onClick={() => void openLocal(selected)}>Open locally</button>{selected.managed ? <><button onClick={() => void renameSession(selected)}>Rename</button><button className="danger" onClick={() => void killSession(selected)}>Terminate</button></> : <button onClick={() => void importSession(selected)}>Import / Manage</button>}</div></header><TerminalView key={selected.id} session={selected} onError={setError} onConnected={refreshSelected} /></> : <div className="welcome"><div className="brand">CONTROLWEB</div><h1>Your terminals, wherever you are.</h1><p>Create a persistent host terminal to begin.</p><button className="new-button" onClick={() => void createSession()}>+ New Terminal</button></div>}{error && <div className="toast error">{error}</div>}</section></main>;
 }
 
 function TerminalView({ session, onError, onConnected }: { session: Session; onError: (message: string) => void; onConnected: () => void }) {

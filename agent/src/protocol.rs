@@ -7,6 +7,11 @@ pub const MAX_AGENT_FRAME_BYTES: usize = 128 * 1024;
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
     List,
+    ListLocalTerminals,
+    GetPreferences,
+    SetPreferences {
+        open_locally_on_create: bool,
+    },
     Create {
         name: Option<String>,
         cwd: Option<String>,

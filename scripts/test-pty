@@ -25,6 +25,7 @@ const env = Object.fromEntries(
     }),
 );
 const baseUrl = new URL(process.env.CONTROLWEB_TEST_BASE_URL ?? "http://127.0.0.1:45217");
+const tmux = process.env.WEBTERM_TMUX_BIN;
 
 function request(path, options = {}) {
   return new Promise((resolve, reject) => {
@@ -96,14 +97,16 @@ function attach(sessionId, cookie, marker) {
   });
 }
 
-function tmuxState(sessionName) {
+function tmuxState(sessionName, socketName) {
   const tmux = process.env.WEBTERM_TMUX_BIN;
-  const clients = execFileSync(tmux, ["list-clients", "-t", sessionName, "-F", "#{client_name}|#{client_width}x#{client_height}"], { encoding: "utf8" })
+  const prefix = socketName ? ["-L", socketName] : [];
+  const clients = execFileSync(tmux, [...prefix, "list-clients", "-t", sessionName, "-F", "#{client_name}|#{client_width}x#{client_height}"], { encoding: "utf8" })
     .trim()
     .split("\n")
     .filter(Boolean);
-  const window = execFileSync(tmux, ["list-windows", "-t", sessionName, "-F", "#{window_width}x#{window_height}"], { encoding: "utf8" }).trim();
-  return { clients, window };
+  const window = execFileSync(tmux, [...prefix, "list-windows", "-t", sessionName, "-F", "#{window_width}x#{window_height}"], { encoding: "utf8" }).trim();
+  const panePid = execFileSync(tmux, [...prefix, "list-panes", "-t", sessionName, "-F", "#{pane_pid}"], { encoding: "utf8" }).trim();
+  return { clients, window, panePid };
 }
 
 function attachClient(sessionId, cookie, cols, rows) {
@@ -130,6 +133,55 @@ function attachClient(sessionId, cookie, cols, rows) {
   });
 }
 
+function runCommand(sessionId, cookie, command, marker) {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(`${baseUrl.protocol === "https:" ? "wss" : "ws"}://${baseUrl.host}/ws/sessions/${sessionId}`, {
+      headers: { Cookie: cookie, Origin: baseUrl.origin },
+    });
+    let output = "";
+    let detached = false;
+    const timeout = setTimeout(() => {
+      socket.terminate();
+      reject(new Error(`command timed out: ${marker}`));
+    }, 8000);
+    const finish = (error) => {
+      clearTimeout(timeout);
+      if (error) reject(error);
+      else resolve(output);
+    };
+    socket.on("open", () => socket.send(JSON.stringify({ type: "open", cols: 120, rows: 40 })));
+    socket.on("message", (raw) => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.type === "error") {
+        finish(new Error(frame.message ?? "command attach failed"));
+        socket.terminate();
+        return;
+      }
+      if (frame.type === "attached") {
+        socket.send(JSON.stringify({ type: "resize", cols: 120, rows: 40, active: true }));
+        socket.send(JSON.stringify({ type: "input", data: Buffer.from(`${command}\n`).toString("base64") }));
+        return;
+      }
+      if (frame.type !== "data") return;
+      output += Buffer.from(frame.data, "base64").toString();
+      if (output.includes("not a terminal")) {
+        finish(new Error("tmux reported: open terminal failed: not a terminal"));
+        socket.terminate();
+        return;
+      }
+      if (output.includes(marker) && !detached) {
+        detached = true;
+        socket.send(JSON.stringify({ type: "detach" }));
+        setTimeout(() => {
+          socket.close();
+          finish();
+        }, 100);
+      }
+    });
+    socket.on("error", finish);
+  });
+}
+
 function wait(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
@@ -143,6 +195,31 @@ function wait(milliseconds) {
   });
   if (login.status !== 200) throw new Error(`authentication failed (${login.status})`);
   const cookie = login.headers["set-cookie"][0].split(";")[0];
+  const preferences = await request("/api/preferences", { headers: { Cookie: cookie } });
+  if (preferences.status !== 200) throw new Error(`preferences request failed (${preferences.status})`);
+  if (JSON.parse(preferences.body).open_locally_on_create !== true) throw new Error("open-locally preference is not enabled by default");
+  const localTerminals = await request("/api/local-terminals", { headers: { Cookie: cookie } });
+  if (localTerminals.status !== 200) throw new Error(`local terminal inventory request failed (${localTerminals.status})`);
+  if (!Array.isArray(JSON.parse(localTerminals.body))) throw new Error("local terminal inventory is not an array");
+  const externalName = `webterm-external-safety-${process.pid}`;
+  execFileSync(tmux, ["new-session", "-d", "-s", externalName]);
+  try {
+    const listedExternal = await request("/api/sessions", { headers: { Cookie: cookie } });
+    if (listedExternal.status !== 200) throw new Error(`external session listing failed (${listedExternal.status})`);
+    const external = JSON.parse(listedExternal.body).find((item) => item.tmux_session === externalName);
+    if (!external || external.managed !== false) throw new Error("unknown tmux sessions must remain External");
+    const rename = await request(`/api/sessions/${external.id}`, {
+      method: "PATCH",
+      headers: { Cookie: cookie, "Content-Type": "application/json" },
+      body: JSON.stringify({ name: "must-not-rename" }),
+    });
+    if (rename.status < 400) throw new Error("external session was renamed without import");
+    const kill = await request(`/api/sessions/${external.id}`, { method: "DELETE", headers: { Cookie: cookie } });
+    if (kill.status < 400) throw new Error("external session was terminated without import");
+    await attach(external.id, cookie, "CONTROLWEB_EXTERNAL_PTY_OK");
+  } finally {
+    execFileSync(tmux, ["kill-session", "-t", externalName], { stdio: "ignore" });
+  }
   const createBody = JSON.stringify({ name: `controlweb-pty-test-${process.pid}` });
   const created = await request("/api/sessions", {
     method: "POST",
@@ -155,6 +232,16 @@ function wait(milliseconds) {
   try {
     await attach(session.id, cookie, "CONTROLWEB_REAL_PTY_OK");
     await attach(session.id, cookie, "CONTROLWEB_REAL_PTY_REATTACH_OK");
+    const sudoOutput = await runCommand(
+      session.id,
+      cookie,
+      "sudo -n true >/dev/null 2>&1; echo CONTROLWEB_SUDO_STATUS:$status",
+      "CONTROLWEB_SUDO_STATUS:",
+    );
+    const shellStatus = tmuxState(session.tmux_session, session.tmux_socket);
+    const processStatus = fs.readFileSync(`/proc/${shellStatus.panePid}/status`, "utf8");
+    if (!/^NoNewPrivs:\s*0$/m.test(processStatus)) throw new Error(`ControlWeb shell inherited no-new-privileges: ${processStatus.match(/^NoNewPrivs:.*$/m)?.[0] ?? "unknown"}`);
+    if (sudoOutput.toLowerCase().includes("no new privileges")) throw new Error("sudo was blocked by no-new-privileges");
     const [desktop, phone] = await Promise.all([
       attachClient(session.id, cookie, 160, 50),
       attachClient(session.id, cookie, 45, 25),
@@ -162,13 +249,13 @@ function wait(milliseconds) {
     openSockets.push(desktop, phone);
     phone.send(JSON.stringify({ type: "resize", cols: 45, rows: 25, active: true }));
     await wait(250);
-    const phoneSize = tmuxState(session.tmux_session);
+    const phoneSize = tmuxState(session.tmux_session, session.tmux_socket);
     if (phoneSize.window !== "45x24") {
       throw new Error(`phone client did not become active after resize: ${phoneSize.window}`);
     }
     desktop.send(JSON.stringify({ type: "resize", cols: 160, rows: 50, active: true }));
     await wait(250);
-    const afterDesktopActivation = tmuxState(session.tmux_session);
+    const afterDesktopActivation = tmuxState(session.tmux_session, session.tmux_socket);
     if (afterDesktopActivation.window !== "160x49") {
       throw new Error(`desktop client did not become active after resize: ${afterDesktopActivation.window}`);
     }

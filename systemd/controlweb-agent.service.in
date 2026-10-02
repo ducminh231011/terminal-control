@@ -9,12 +9,12 @@ WorkingDirectory=@PROJECT_DIR@
 Environment=WEBTERM_RUNTIME_DIR=@PROJECT_DIR@/.runtime
 Environment=WEBTERM_STATE_DIR=@PROJECT_DIR@/.local/state
 Environment=WEBTERM_TMUX_BIN=@TMUX_BIN@
+Environment=WEBTERM_TMUX_SOCKET=controlweb
 Environment=WEBTERM_TMUX_PREFIX=webterm-
 Restart=on-failure
 RestartSec=2
 KillMode=process
 UMask=0077
-NoNewPrivileges=true
 
 [Install]
 WantedBy=default.target

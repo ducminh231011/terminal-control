@@ -39,6 +39,14 @@ else
   echo "FAIL: controlweb-agent.service tmux environment is unavailable" >&2
   failures=$((failures + 1))
 fi
+agent_pid="$(systemctl --user show controlweb-agent.service -p MainPID --value 2>/dev/null || true)"
+if [[ "$agent_pid" =~ ^[0-9]+$ && -r "/proc/$agent_pid/status" ]]; then
+  no_new_privs="$(sed -n 's/^NoNewPrivs:[[:space:]]*//p' "/proc/$agent_pid/status")"
+  check test "$no_new_privs" = 0
+else
+  echo "FAIL: controlweb-agent process is not running" >&2
+  failures=$((failures + 1))
+fi
 running_tmux_bin="$(./scripts/resolve-tmux 2>/dev/null || true)"
 if [[ -n "$running_tmux_bin" ]]; then
   check test "$running_tmux_bin" = "$service_tmux_bin"

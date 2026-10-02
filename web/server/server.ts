@@ -151,6 +151,34 @@ app.get("/api/sessions", requireAuth, async (_request, response) => {
   }
 });
 
+app.get("/api/local-terminals", requireAuth, async (_request, response) => {
+  try {
+    response.json(await agent.listLocalTerminals());
+  } catch (error) {
+    sendError(response, error);
+  }
+});
+
+app.get("/api/preferences", requireAuth, async (_request, response) => {
+  try {
+    response.json(await agent.preferences());
+  } catch (error) {
+    sendError(response, error);
+  }
+});
+
+app.patch("/api/preferences", requireAuth, async (request, response) => {
+  try {
+    if (typeof request.body?.open_locally_on_create !== "boolean") {
+      response.status(400).json({ error: "open_locally_on_create must be boolean" });
+      return;
+    }
+    response.json(await agent.setPreferences(request.body.open_locally_on_create));
+  } catch (error) {
+    sendError(response, error);
+  }
+});
+
 app.post("/api/sessions", requireAuth, async (request, response) => {
   try {
     const name = request.body?.name;
