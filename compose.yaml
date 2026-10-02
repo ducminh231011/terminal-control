@@ -12,12 +12,14 @@ services:
       WEBTERM_ALLOWED_ORIGINS: ${WEBTERM_ALLOWED_ORIGINS}
       WEBTERM_PUBLIC_ORIGIN: ${WEBTERM_PUBLIC_ORIGIN}
       AGENT_SOCKET_PATH: /run/controlweb/agent.sock
+      WEBTERM_AUTH_TOKEN_FILE: /run/controlweb/auth-token
     ports:
       - "${WEBTERM_BIND_HOST:-127.0.0.1}:${WEBTERM_PORT:-45217}:3000"
+    restart: unless-stopped
     volumes:
       - type: bind
-        source: ${WEBTERM_RUNTIME_DIR:-./.runtime}/agent.sock
-        target: /run/controlweb/agent.sock
+        source: ${WEBTERM_RUNTIME_DIR:-./.runtime}
+        target: /run/controlweb
         read_only: false
         bind:
           create_host_path: false
@@ -27,4 +29,3 @@ services:
       timeout: 3s
       retries: 5
       start_period: 5s
-

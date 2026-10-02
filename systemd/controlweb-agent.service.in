@@ -12,6 +12,7 @@ Environment=WEBTERM_TMUX_BIN=@PROJECT_DIR@/.local/bin/tmux
 Environment=WEBTERM_TMUX_PREFIX=webterm-
 Restart=on-failure
 RestartSec=2
+KillMode=process
 UMask=0077
 NoNewPrivileges=true
 

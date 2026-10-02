@@ -9,6 +9,7 @@ button { cursor: pointer; }
 .brand { color: #63d7ff; letter-spacing: .16em; font-size: 12px; font-weight: 800; }
 .muted, .session-meta { color: #7f91a5; font-size: 12px; }
 .new-button, .workspace-actions button, .login-card button { border: 1px solid #2e819c; background: #123342; color: #dff8ff; border-radius: 8px; padding: 10px 12px; font-weight: 650; }
+.secondary-button, .settings-button { border: 1px solid #34475a; background: #111c27; color: #cbd9e8; border-radius: 8px; padding: 8px 10px; font-size: 12px; }
 .session-list { display: flex; flex-direction: column; gap: 5px; overflow: auto; }
 .session-item { display: flex; align-items: center; gap: 9px; text-align: left; color: #d9e2ef; border: 1px solid transparent; background: transparent; border-radius: 8px; padding: 11px 9px; min-width: 0; }
 .session-item:hover { background: #14202c; }
@@ -20,6 +21,12 @@ button { cursor: pointer; }
 .session-copy small { color: #8799ad; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-state { color: #8194a7; font-size: 11px; }
 .empty { color: #8799ad; font-size: 13px; line-height: 1.6; padding: 22px 10px; }
+.settings-button { margin-top: auto; width: 100%; text-align: left; }
+.settings-panel { display: flex; flex-direction: column; gap: 10px; border: 1px solid #253646; border-radius: 10px; padding: 12px; background: #101a24; }
+.settings-panel h2, .settings-panel h3 { margin: 0; font-size: 14px; }
+.settings-panel label { display: flex; align-items: flex-start; gap: 7px; color: #cbd9e8; font-size: 12px; line-height: 1.4; }
+.settings-panel input[type="password"] { width: 100%; padding: 8px 9px; color: #e7f1fb; background: #081018; border: 1px solid #33485b; border-radius: 7px; }
+.settings-panel form { display: flex; flex-direction: column; gap: 7px; border-top: 1px solid #253646; padding-top: 10px; }
 .workspace { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; background: #070b10; }
 .workspace-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid #202b38; padding: 16px 20px; }
 .workspace-head h1 { margin: 0 0 4px; font-size: 17px; }
@@ -45,4 +52,3 @@ button { cursor: pointer; }
 .error { color: #ffb5b5; font-size: 13px; margin-top: 10px; }
 .toast { position: absolute; bottom: 22px; right: 22px; border: 1px solid #75414b; background: #29151a; border-radius: 8px; padding: 10px 12px; }
 @media (max-width: 760px) { .app-shell { display: block; } .sidebar { width: 100%; height: auto; max-height: 38vh; border-right: 0; border-bottom: 1px solid #202b38; padding: 12px; } .sidebar-head { gap: 10px; } .session-list { max-height: 22vh; } .workspace { height: 62vh; min-height: 420px; } .workspace-head { padding: 12px; align-items: flex-start; } .workspace-actions { gap: 5px; } .workspace-actions button { padding: 7px 8px; } .terminal-pane { padding: 8px; } .terminal-container { padding: 4px; } }
-

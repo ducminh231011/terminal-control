@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
@@ -12,14 +12,17 @@ type Session = {
   created_at: string;
   status: string;
   local_window_open: boolean;
+  managed: boolean;
 };
 
 const appBase = location.pathname === "/terminal" || location.pathname.startsWith("/terminal/") ? "/terminal" : "";
-
 const appUrl = (url: string) => `${appBase}${url}`;
 
 const api = async <T,>(url: string, init?: RequestInit): Promise<T> => {
-  const response = await fetch(appUrl(url), { ...init, headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) } });
+  const response = await fetch(appUrl(url), {
+    ...init,
+    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+  });
   if (!response.ok) {
     const body = (await response.json().catch(() => null)) as { error?: string } | null;
     throw new Error(body?.error ?? `Request failed (${response.status})`);
@@ -40,18 +43,32 @@ function decode(value: string): string {
   return new TextDecoder().decode(bytes);
 }
 
+function storedBoolean(key: string, defaultValue: boolean): boolean {
+  const value = localStorage.getItem(key);
+  return value === null ? defaultValue : value === "true";
+}
+
 export function App() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
   const [token, setToken] = useState("");
   const [sessions, setSessions] = useState<Session[]>([]);
   const [selectedId, setSelectedId] = useState(() => localStorage.getItem("controlweb.selected") ?? "");
   const [error, setError] = useState("");
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [autoOpenWeb, setAutoOpenWeb] = useState(() => storedBoolean("controlweb.auto_open_web", true));
+  const [openLocallyOnCreate, setOpenLocallyOnCreate] = useState(() => storedBoolean("controlweb.open_locally_on_create", false));
+  const [currentPassword, setCurrentPassword] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [passwordMessage, setPasswordMessage] = useState("");
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (preferredId?: string) => {
     try {
       const next = await api<Session[]>("/api/sessions");
       setSessions(next);
-      setSelectedId((current) => next.some((session) => session.id === current) ? current : next[0]?.id ?? "");
+      setSelectedId((current) => {
+        if (preferredId && next.some((session) => session.id === preferredId)) return preferredId;
+        return next.some((session) => session.id === current) ? current : next[0]?.id ?? "";
+      });
       setAuthenticated(true);
       setError("");
     } catch (requestError) {
@@ -62,26 +79,44 @@ export function App() {
   }, []);
 
   useEffect(() => { void refresh(); }, [refresh]);
+  useEffect(() => {
+    if (authenticated === false) return;
+    const timer = window.setInterval(() => { void refresh(); }, 4000);
+    return () => window.clearInterval(timer);
+  }, [authenticated, refresh]);
   useEffect(() => { if (selectedId) localStorage.setItem("controlweb.selected", selectedId); }, [selectedId]);
+  useEffect(() => { localStorage.setItem("controlweb.auto_open_web", String(autoOpenWeb)); }, [autoOpenWeb]);
+  useEffect(() => { localStorage.setItem("controlweb.open_locally_on_create", String(openLocallyOnCreate)); }, [openLocallyOnCreate]);
 
-  const createSession = async () => {
-    const name = window.prompt("Terminal name", "Terminal");
+  const createSession = async (interactive = false) => {
+    const name = interactive ? window.prompt("Terminal name", "Terminal") : "Terminal";
     if (name === null) return;
-    const cwd = window.prompt("Initial directory (blank uses your home)", "");
+    const cwd = interactive ? window.prompt("Initial directory (blank uses your home)", "") : "";
     try {
-      const created = await api<Session>("/api/sessions", { method: "POST", body: JSON.stringify({ name, cwd: cwd || undefined }) });
-      setSessions((current) => [...current, created]);
-      setSelectedId(created.id);
+      const created = await api<Session>("/api/sessions", {
+        method: "POST",
+        body: JSON.stringify({ name, cwd: cwd || undefined }),
+      });
+      const shouldOpenWeb = autoOpenWeb || openLocallyOnCreate;
+      if (shouldOpenWeb) setSelectedId(created.id);
+      await refresh(shouldOpenWeb ? created.id : undefined);
       setError("");
-    } catch (requestError) { setError(requestError instanceof Error ? requestError.message : "Unable to create terminal"); }
+      if (openLocallyOnCreate) await openLocal(created);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Unable to create terminal");
+    }
   };
+
+  const refreshSelected = useCallback(() => {
+    if (selectedId) void refresh(selectedId);
+  }, [refresh, selectedId]);
 
   const renameSession = async (session: Session) => {
     const name = window.prompt("Rename terminal", session.name);
     if (name === null) return;
     try {
-      const updated = await api<Session>(`/api/sessions/${session.id}`, { method: "PATCH", body: JSON.stringify({ name }) });
-      setSessions((current) => current.map((item) => item.id === updated.id ? updated : item));
+      await api<Session>(`/api/sessions/${session.id}`, { method: "PATCH", body: JSON.stringify({ name }) });
+      await refresh(session.id);
     } catch (requestError) { setError(requestError instanceof Error ? requestError.message : "Unable to rename terminal"); }
   };
 
@@ -89,28 +124,54 @@ export function App() {
     if (!window.confirm(`Terminate ${session.name}? This closes its shell and processes.`)) return;
     try {
       await api(`/api/sessions/${session.id}`, { method: "DELETE" });
-      const remaining = sessions.filter((item) => item.id !== session.id);
-      setSessions(remaining);
-      if (selectedId === session.id) setSelectedId(remaining[0]?.id ?? "");
+      await refresh();
     } catch (requestError) { setError(requestError instanceof Error ? requestError.message : "Unable to terminate terminal"); }
   };
 
   const openLocal = async (session: Session) => {
     try {
       await api(`/api/sessions/${session.id}/open-local`, { method: "POST" });
+      await refresh(session.id);
       setError("");
     } catch (requestError) { setError(requestError instanceof Error ? requestError.message : "Unable to open local terminal"); }
   };
 
+  const importSession = async (session: Session) => {
+    try {
+      await api<Session>(`/api/sessions/${session.id}/import`, { method: "POST" });
+      await refresh(session.id);
+      setError("");
+    } catch (requestError) { setError(requestError instanceof Error ? requestError.message : "Unable to import terminal"); }
+  };
+
+  const changePassword = async (event: FormEvent) => {
+    event.preventDefault();
+    if (newPassword.length < 8) {
+      setPasswordMessage("Use at least 8 characters.");
+      return;
+    }
+    try {
+      await api("/api/auth/change-password", {
+        method: "POST",
+        body: JSON.stringify({ currentPassword, newPassword }),
+      });
+      setCurrentPassword("");
+      setNewPassword("");
+      setPasswordMessage("Password updated.");
+    } catch (requestError) {
+      setPasswordMessage(requestError instanceof Error ? requestError.message : "Unable to change password");
+    }
+  };
+
   if (authenticated === false) {
-    return <main className="login-shell"><form className="login-card" onSubmit={async (event) => { event.preventDefault(); try { await api("/api/auth", { method: "POST", body: JSON.stringify({ token }) }); setAuthenticated(true); setError(""); await refresh(); } catch (requestError) { setError(requestError instanceof Error ? requestError.message : "Authentication failed"); } }}><div className="brand">CONTROLWEB</div><h1>Host terminal</h1><p>Enter the access token configured for this machine.</p><input autoFocus type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder="Access token" /><button type="submit">Authenticate</button>{error && <div className="error">{error}</div>}</form></main>;
+    return <main className="login-shell"><form className="login-card" onSubmit={async (event) => { event.preventDefault(); try { await api("/api/auth", { method: "POST", body: JSON.stringify({ token }) }); setToken(""); setAuthenticated(true); setError(""); await refresh(); } catch (requestError) { setError(requestError instanceof Error ? requestError.message : "Authentication failed"); } }}><div className="brand">CONTROLWEB</div><h1>Host terminal</h1><p>Enter the password configured for this machine.</p><input autoFocus type="password" value={token} onChange={(event) => setToken(event.target.value)} placeholder="Password" /><button type="submit">Authenticate</button>{error && <div className="error">{error}</div>}</form></main>;
   }
 
   const selected = sessions.find((session) => session.id === selectedId);
-  return <main className="app-shell"><aside className="sidebar"><div className="sidebar-head"><div><div className="brand">CONTROLWEB</div><div className="muted">Persistent host sessions</div></div><button className="new-button" onClick={() => void createSession()}>+ New Terminal</button></div><div className="session-list">{sessions.map((session) => <button key={session.id} className={`session-item ${session.id === selectedId ? "selected" : ""}`} onClick={() => setSelectedId(session.id)}><span className="status-dot" /><span className="session-copy"><strong>{session.name}</strong><small>{session.cwd}</small></span><span className="session-state">{session.status}</span></button>)}{sessions.length === 0 && <div className="empty">No terminals yet.<br />Create one to get started.</div>}</div></aside><section className="workspace">{selected ? <><header className="workspace-head"><div><h1>{selected.name}</h1><div className="session-meta">{selected.shell} · {selected.cwd}</div></div><div className="workspace-actions"><button onClick={() => void openLocal(selected)}>Open locally</button><button onClick={() => void renameSession(selected)}>Rename</button><button className="danger" onClick={() => void killSession(selected)}>Terminate</button></div></header><TerminalView key={selected.id} session={selected} onError={setError} /></> : <div className="welcome"><div className="brand">CONTROLWEB</div><h1>Your terminals, wherever you are.</h1><p>Create a persistent host terminal to begin.</p><button className="new-button" onClick={() => void createSession()}>+ New Terminal</button></div>}{error && <div className="toast error">{error}</div>}</section></main>;
+  return <main className="app-shell"><aside className="sidebar"><div className="sidebar-head"><div><div className="brand">CONTROLWEB</div><div className="muted">Persistent host sessions</div></div><button className="new-button" onClick={() => void createSession()}>+ New Terminal</button><button className="secondary-button" onClick={() => void createSession(true)}>New Terminal…</button></div><div className="session-list">{sessions.map((session) => <button key={session.id} className={`session-item ${session.id === selectedId ? "selected" : ""}`} onClick={() => setSelectedId(session.id)}><span className={`status-dot ${session.status === "attached" ? "online" : ""}`} /><span className="session-copy"><strong>{session.name}</strong><small>{session.cwd}</small></span><span className="session-state">{session.managed ? "Managed" : "External"}</span></button>)}{sessions.length === 0 && <div className="empty">No tmux sessions found.<br />Create one to get started.</div>}</div><button className="settings-button" onClick={() => setSettingsOpen((open) => !open)}>Settings</button>{settingsOpen && <section className="settings-panel"><h2>Settings</h2><label><input type="checkbox" checked={autoOpenWeb} onChange={(event) => setAutoOpenWeb(event.target.checked)} /> Auto-open new terminal in web</label><label><input type="checkbox" checked={openLocallyOnCreate} onChange={(event) => setOpenLocallyOnCreate(event.target.checked)} /> Open locally when creating</label><button className="secondary-button" onClick={() => void createSession(true)}>New Terminal…</button><form onSubmit={(event) => void changePassword(event)}><h3>Change password</h3><input type="password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} placeholder="Current password" autoComplete="current-password" /><input type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} placeholder="New password" autoComplete="new-password" /><button type="submit">Update password</button>{passwordMessage && <div className="muted">{passwordMessage}</div>}</form><p className="muted">External tmux sessions are attachable. Import one before renaming or terminating it.</p></section>}</aside><section className="workspace">{selected ? <><header className="workspace-head"><div><h1>{selected.name}</h1><div className="session-meta">{selected.shell} · {selected.cwd} · {selected.managed ? "Managed" : "External"}</div></div><div className="workspace-actions"><button onClick={() => void openLocal(selected)}>Open locally</button>{selected.managed ? <><button onClick={() => void renameSession(selected)}>Rename</button><button className="danger" onClick={() => void killSession(selected)}>Terminate</button></> : <button onClick={() => void importSession(selected)}>Import / Manage</button>}</div></header><TerminalView key={selected.id} session={selected} onError={setError} onConnected={refreshSelected} /></> : <div className="welcome"><div className="brand">CONTROLWEB</div><h1>Your terminals, wherever you are.</h1><p>Create a persistent host terminal to begin.</p><button className="new-button" onClick={() => void createSession()}>+ New Terminal</button></div>}{error && <div className="toast error">{error}</div>}</section></main>;
 }
 
-function TerminalView({ session, onError }: { session: Session; onError: (message: string) => void }) {
+function TerminalView({ session, onError, onConnected }: { session: Session; onError: (message: string) => void; onConnected: () => void }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -142,7 +203,7 @@ function TerminalView({ session, onError }: { session: Session; onError: (messag
       if (disposed) return;
       const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${appBase}/ws/sessions/${session.id}`);
       socketRef.current = socket;
-      socket.addEventListener("open", () => { setConnected(true); fit.fit(); socket.send(JSON.stringify({ type: "open", cols: terminal.cols, rows: terminal.rows })); });
+      socket.addEventListener("open", () => { setConnected(true); onConnected(); fit.fit(); socket.send(JSON.stringify({ type: "open", cols: terminal.cols, rows: terminal.rows })); });
       socket.addEventListener("message", (event) => { const frame = JSON.parse(event.data) as { type: string; data?: string; message?: string }; if (frame.type === "data" && frame.data) terminal.write(decode(frame.data)); if (frame.type === "error") onError(frame.message ?? "Terminal connection error"); });
       socket.addEventListener("close", () => { setConnected(false); if (!disposed) retryTimer = window.setTimeout(connect, 1500); });
     };
@@ -153,9 +214,9 @@ function TerminalView({ session, onError }: { session: Session; onError: (messag
     window.visualViewport?.addEventListener("resize", resize);
     resize();
     return () => { disposed = true; if (retryTimer !== undefined) window.clearTimeout(retryTimer); observer.disconnect(); window.visualViewport?.removeEventListener("resize", resize); dataDisposable.dispose(); socketRef.current?.close(); terminal.dispose(); terminalRef.current = null; socketRef.current = null; };
-  }, [onError, resize, send, session.id]);
+  }, [onConnected, onError, resize, send, session.id]);
 
   const control = (label: string, value: string) => <button onClick={() => { send({ type: "input", data: encode(value) }); terminalRef.current?.focus(); }}>{label}</button>;
   const paste = async () => { try { const text = await navigator.clipboard.readText(); send({ type: "input", data: encode(text) }); terminalRef.current?.focus(); } catch { onError("Clipboard permission was denied"); } };
-  return <div className="terminal-pane"><div className="terminal-status"><span className={`status-dot ${connected ? "online" : "offline"}`} />{connected ? "Connected" : "Connecting…"}</div><div className="terminal-container" ref={containerRef} /><div className="terminal-toolbar">{control("Esc", "\x1b")}{control("Ctrl", "\x03")}{control("Alt", "\x1b")}{control("Tab", "\t")}{control("↑", "\x1b[A")}{control("↓", "\x1b[B")}{control("←", "\x1b[D")}{control("→", "\x1b[C")}{control("Home", "\x1b[H")}{control("End", "\x1b[F")}{control("PgUp", "\x1b[5~")}{control("PgDn", "\x1b[6~")}{control("Paste", "")}</div><div className="terminal-toolbar secondary">{control("Ctrl+C", "\x03")}{control("Ctrl+D", "\x04")}{control("Ctrl+L", "\x0c")}{control("Ctrl+Z", "\x1a")}<button onClick={() => void paste()}>Paste clipboard</button></div></div>;
+  return <div className="terminal-pane"><div className="terminal-status"><span className={`status-dot ${connected ? "online" : "offline"}`} />{connected ? "Connected" : "Connecting…"}</div><div className="terminal-container" ref={containerRef} /><div className="terminal-toolbar">{control("Esc", "\x1b")}{control("Ctrl", "\x03")}{control("Alt", "\x1b")}{control("Tab", "\t")}{control("↑", "\x1b[A")}{control("↓", "\x1b[B")}{control("←", "\x1b[D")}{control("→", "\x1b[C")}{control("Home", "\x1b[H")}{control("End", "\x1b[F")}{control("PgUp", "\x1b[5~")}{control("PgDn", "\x1b[6~")}</div><div className="terminal-toolbar secondary">{control("Ctrl+C", "\x03")}{control("Ctrl+D", "\x04")}{control("Ctrl+L", "\x0c")}{control("Ctrl+Z", "\x1a")}<button onClick={() => void paste()}>Paste clipboard</button></div></div>;
 }

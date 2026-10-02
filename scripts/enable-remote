@@ -15,9 +15,9 @@ if (paths.some((path) => path === "/terminal" || path === "/terminal/")) process
   exit 1
 fi
 echo "Adding only /terminal/ through the installed Tailscale Serve CLI. Existing routes are not reset."
-if ! tailscale serve --https=443 --set-path=/terminal "http://127.0.0.1:${WEBTERM_PORT}"; then
+if ! tailscale serve --bg --https=443 --set-path=/terminal "http://127.0.0.1:${WEBTERM_PORT}"; then
   echo "FINAL_ACTIVATION_PENDING_TAILSCALE" >&2
-  echo "Run: sudo tailscale serve --https=443 --set-path=/terminal http://127.0.0.1:${WEBTERM_PORT}" >&2
+  echo "Run: sudo tailscale serve --bg --https=443 --set-path=/terminal http://127.0.0.1:${WEBTERM_PORT}" >&2
   exit 2
 fi
 tailscale serve status

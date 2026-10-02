@@ -7,12 +7,12 @@ Controlweb is a self-hosted browser terminal workspace split across a native hos
 - **Frontend:** React, TypeScript, Vite, xterm.js, and the FitAddon. The browser keeps only terminal presentation and sends terminal bytes over WebSocket.
 - **Web backend:** A Node.js HTTP/WebSocket server in Docker. It authenticates requests, validates origins, exposes session metadata actions, and proxies terminal frames to the Unix socket.
 - **Host agent:** A Rust process running as the normal desktop user. It owns tmux lifecycle, attaches tmux clients through real PTYs, resizes PTYs, stores application metadata, and launches a local terminal emulator.
-- **Unix socket:** A project-owned socket with restrictive permissions. Docker receives only that socket, never the host filesystem, Docker socket, host PID namespace, or privileged capabilities.
+- **Unix socket:** A project-owned runtime directory with restrictive permissions is mounted into Docker. The web service resolves the socket path on each connection, so an agent restart that replaces `agent.sock` is visible without recreating the container. Docker receives no broad host filesystem, Docker socket, host PID namespace, or privileged capabilities.
 - **tmux model:** Every terminal is a tmux session named `webterm-<id>`. Only that prefix is accepted by the agent. Browser connections, local windows, and manual SSH clients can attach to the same tmux session.
 
 ## Terminal flow
 
-1. The browser authenticates with the configured application token.
+1. The browser authenticates with the configured application password/token.
 2. The backend sends a typed JSON request to the host agent over the Unix socket.
 3. For an attach, the host agent runs `tmux attach-session` inside a `portable-pty` PTY.
 4. PTY output is base64 encoded as agent frames and forwarded to xterm.js over WebSocket.
@@ -34,9 +34,13 @@ For systemd user operation, graphical variables are not hardcoded into the unit.
 - The host agent exposes typed session operations, not arbitrary command execution.
 - tmux names, IDs, names, and working directories are validated.
 - The agent runs as the normal user and uses a 0600 Unix socket.
-- The web container has one bind-mounted socket and no broad host access.
+- The web container has one bind-mounted ControlWeb runtime directory and no broad host access.
+- The user unit uses `KillMode=process` so restarting the agent does not terminate the tmux server and its managed shells.
+
+## Session discovery
+
+The host agent queries the current user's tmux server for every session. ControlWeb-created sessions are marked `Managed`; sessions that already existed are marked `External` and use a stable derived API identifier. External sessions can be attached to or opened locally immediately, but must be explicitly imported before rename or termination. The browser polls the authoritative list periodically and refreshes it after authentication, websocket reconnect, and agent reconnect. Ordinary terminal-emulator processes outside tmux are not attachable because ControlWeb does not own their PTYs.
 
 ## Deployment and rollback
 
 Development uses a foreground agent and project-local `.runtime` directory. Activation installs only the agent binary and a user unit, then starts the project Compose stack. Tailscale Serve is the final optional step. See `docs/ROLLBACK.md` and `docs/ACTIVATION.md`.
-

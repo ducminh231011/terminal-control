@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import express, { type NextFunction, type Request, type Response } from "express";
@@ -8,6 +9,7 @@ import { AgentClient, AgentError } from "./agent.js";
 
 const port = Number(process.env.PORT ?? 3000);
 const configuredAuthToken = process.env.WEBTERM_AUTH_TOKEN;
+const authTokenFile = process.env.WEBTERM_AUTH_TOKEN_FILE?.trim();
 const socketPath = process.env.AGENT_SOCKET_PATH ?? "/run/controlweb/agent.sock";
 const publicOrigin = process.env.WEBTERM_PUBLIC_ORIGIN?.trim();
 const allowedOrigins = new Set(
@@ -19,18 +21,39 @@ const allowedOrigins = new Set(
     .filter(Boolean),
 );
 
-if (!configuredAuthToken || configuredAuthToken.length < 24) {
-  throw new Error("WEBTERM_AUTH_TOKEN must be configured with at least 24 characters");
+function persistAuthToken(token: string): void {
+  if (!authTokenFile) return;
+  const directory = path.dirname(authTokenFile);
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  const temporaryPath = `${authTokenFile}.tmp-${process.pid}`;
+  fs.writeFileSync(temporaryPath, `${token}\n`, { mode: 0o600 });
+  fs.chmodSync(temporaryPath, 0o600);
+  fs.renameSync(temporaryPath, authTokenFile);
 }
-const authToken = configuredAuthToken;
+
+function loadAuthToken(): string {
+  let token = configuredAuthToken?.trim();
+  if (authTokenFile) {
+    try {
+      const stored = fs.readFileSync(authTokenFile, "utf8").trim();
+      if (stored) token = stored;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    }
+    if (token && !fs.existsSync(authTokenFile)) persistAuthToken(token);
+  }
+  if (!token || token.length < 8 || token.length > 256 || /[\r\n]/.test(token)) {
+    throw new Error("WEBTERM_AUTH_TOKEN must be configured with 8-256 characters");
+  }
+  return token;
+}
+let authToken = loadAuthToken();
 
 const agent = new AgentClient(socketPath);
 const app = express();
 app.disable("x-powered-by");
 app.use((request, _response, next) => {
-  if (request.url === "/terminal" || request.url?.startsWith("/terminal/")) {
-    request.url = request.url.slice("/terminal".length) || "/";
-  }
+  request.url = request.url?.replace(/^\/terminal(?=\/|\?|$)/, "") || "/";
   next();
 });
 app.use(express.json({ limit: "32kb" }));
@@ -71,7 +94,7 @@ function requireAuth(request: Request, response: Response, next: NextFunction): 
 
 function sendError(response: Response, error: unknown): void {
   const message = error instanceof Error ? error.message : "Request failed";
-  const status = error instanceof AgentError && /unknown session|invalid|working directory|name must/i.test(message) ? 400 : 502;
+  const status = error instanceof AgentError && /unknown session|invalid|working directory|name must|external session/i.test(message) ? 400 : 502;
   response.status(status).json({ error: message });
 }
 
@@ -83,6 +106,26 @@ app.post("/api/auth", (request, response) => {
     response.status(401).json({ error: "Invalid token" });
     return;
   }
+  response.setHeader(
+    "Set-Cookie",
+    `controlweb_session=${encodeURIComponent(authToken)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`,
+  );
+  response.json({ ok: true });
+});
+
+app.post("/api/auth/change-password", requireAuth, (request, response) => {
+  const currentPassword = typeof request.body?.currentPassword === "string" ? request.body.currentPassword : "";
+  const newPassword = typeof request.body?.newPassword === "string" ? request.body.newPassword : "";
+  if (!safeEqual(currentPassword, authToken)) {
+    response.status(401).json({ error: "Current password is invalid" });
+    return;
+  }
+  if (newPassword.length < 8 || newPassword.length > 256 || /[\r\n]/.test(newPassword)) {
+    response.status(400).json({ error: "New password must be 8-256 characters without newlines" });
+    return;
+  }
+  persistAuthToken(newPassword);
+  authToken = newPassword;
   response.setHeader(
     "Set-Cookie",
     `controlweb_session=${encodeURIComponent(authToken)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=2592000`,
@@ -144,6 +187,14 @@ app.delete("/api/sessions/:id", requireAuth, async (request, response) => {
 app.post("/api/sessions/:id/open-local", requireAuth, async (request, response) => {
   try {
     response.json(await agent.openLocal(String(request.params.id)));
+  } catch (error) {
+    sendError(response, error);
+  }
+});
+
+app.post("/api/sessions/:id/import", requireAuth, async (request, response) => {
+  try {
+    response.json(await agent.importSession(String(request.params.id)));
   } catch (error) {
     sendError(response, error);
   }

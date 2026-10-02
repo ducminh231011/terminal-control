@@ -21,6 +21,9 @@ pub enum Request {
     OpenLocal {
         id: String,
     },
+    Import {
+        id: String,
+    },
     Attach {
         id: String,
         cols: u16,

@@ -27,6 +27,8 @@ pub struct SessionMetadata {
     pub created_at: String,
     pub status: String,
     pub local_window_open: bool,
+    #[serde(default = "default_managed")]
+    pub managed: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -70,31 +72,54 @@ impl SessionManager {
         if let Ok(output) = output {
             for line in String::from_utf8_lossy(&output.stdout).lines() {
                 let fields: Vec<&str> = line.splitn(4, '\t').collect();
-                if fields.len() != 4 || !fields[0].starts_with(PREFIX) {
+                if fields.len() != 4 || fields[0].is_empty() {
                     continue;
                 }
-                let id = fields[0].trim_start_matches(PREFIX).to_owned();
-                if !valid_id(&id) {
-                    continue;
-                }
-                let created_at = timestamp_to_rfc3339(fields[1]);
-                let mut metadata = self
-                    .metadata
-                    .lock()
-                    .expect("session metadata mutex")
+                let stored = self.metadata.lock().expect("session metadata mutex");
+                let existing = stored
                     .sessions
-                    .get(&id)
-                    .cloned()
-                    .unwrap_or_else(|| SessionMetadata {
-                        id: id.clone(),
-                        name: id.clone(),
-                        tmux_session: fields[0].to_owned(),
-                        cwd: fields[3].to_owned(),
-                        shell: default_shell(),
-                        created_at: created_at.clone(),
-                        status: "detached".to_owned(),
-                        local_window_open: false,
-                    });
+                    .values()
+                    .find(|session| session.tmux_session == fields[0])
+                    .cloned();
+                drop(stored);
+                let (id, mut metadata) = match existing {
+                    Some(session) => (session.id.clone(), session),
+                    None if fields[0].strip_prefix(PREFIX).is_some_and(valid_id) => {
+                        let id = fields[0].trim_start_matches(PREFIX).to_owned();
+                        (
+                            id.clone(),
+                            SessionMetadata {
+                                id,
+                                name: fields[0].to_owned(),
+                                tmux_session: fields[0].to_owned(),
+                                cwd: fields[3].to_owned(),
+                                shell: default_shell(),
+                                created_at: String::new(),
+                                status: "detached".to_owned(),
+                                local_window_open: false,
+                                managed: true,
+                            },
+                        )
+                    }
+                    None => {
+                        let id = external_id(fields[0]);
+                        (
+                            id.clone(),
+                            SessionMetadata {
+                                id,
+                                name: fields[0].to_owned(),
+                                tmux_session: fields[0].to_owned(),
+                                cwd: fields[3].to_owned(),
+                                shell: default_shell(),
+                                created_at: String::new(),
+                                status: "detached".to_owned(),
+                                local_window_open: false,
+                                managed: false,
+                            },
+                        )
+                    }
+                };
+                let created_at = timestamp_to_rfc3339(fields[1]);
                 metadata.created_at = if metadata.created_at.is_empty() {
                     created_at
                 } else {
@@ -156,6 +181,7 @@ impl SessionManager {
             created_at: Utc::now().to_rfc3339(),
             status: "detached".to_owned(),
             local_window_open: false,
+            managed: true,
         };
         self.metadata
             .lock()
@@ -174,6 +200,9 @@ impl SessionManager {
                 .sessions
                 .get_mut(id)
                 .ok_or_else(|| anyhow!("unknown session"))?;
+            if !session.managed {
+                bail!("external session must be imported before it can be renamed");
+            }
             session.name = name;
             session.clone()
         };
@@ -183,6 +212,9 @@ impl SessionManager {
 
     pub async fn kill(&self, id: &str) -> Result<bool> {
         let session = self.session_for_id(id)?;
+        if !session.managed {
+            bail!("external session must be imported before it can be terminated");
+        }
         let output = self
             .run_tmux(&["kill-session", "-t", &session.tmux_session])
             .await?;
@@ -201,6 +233,20 @@ impl SessionManager {
             .remove(id);
         self.save_metadata().await?;
         Ok(true)
+    }
+
+    pub async fn import(&self, id: &str) -> Result<SessionMetadata> {
+        let imported = {
+            let mut metadata = self.metadata.lock().expect("session metadata mutex");
+            let session = metadata
+                .sessions
+                .get_mut(id)
+                .ok_or_else(|| anyhow!("unknown session"))?;
+            session.managed = true;
+            session.clone()
+        };
+        self.save_metadata().await?;
+        Ok(imported)
     }
 
     pub async fn open_local(&self, id: &str) -> Result<SessionMetadata> {
@@ -286,10 +332,11 @@ impl SessionManager {
                 }
             }
         }
-        drop(writer_pty);
         if let Some(client_pid) = client_pid {
             detach_tmux_client(&self.tmux_bin, client_pid);
         }
+        drop(writer_pty);
+        drop(master);
         let _ = child.wait();
         output_thread.abort();
         Ok(())
@@ -364,6 +411,15 @@ fn read_pty(mut reader: Box<dyn Read + Send>, output_tx: mpsc::UnboundedSender<A
     let _ = output_tx.send(AttachOutput::Exited);
 }
 
+async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, frame: &AttachOutput) -> Result<()> {
+    writer
+        .write_all(serde_json::to_string(frame)?.as_bytes())
+        .await?;
+    writer.write_all(b"\n").await?;
+    writer.flush().await?;
+    Ok(())
+}
+
 fn detach_tmux_client(tmux_bin: &str, client_pid: u32) {
     let output = std::process::Command::new(tmux_bin)
         .args(["list-clients", "-F", "#{client_pid}\t#{client_tty}"])
@@ -382,15 +438,6 @@ fn detach_tmux_client(tmux_bin: &str, client_pid: u32) {
             return;
         }
     }
-}
-
-async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, frame: &AttachOutput) -> Result<()> {
-    writer
-        .write_all(serde_json::to_string(frame)?.as_bytes())
-        .await?;
-    writer.write_all(b"\n").await?;
-    writer.flush().await?;
-    Ok(())
 }
 
 fn default_shell() -> String {
@@ -430,6 +477,19 @@ fn valid_id(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn default_managed() -> bool {
+    true
+}
+
+fn external_id(session: &str) -> String {
+    let mut hash = 0xcbf29ce484222325_u64;
+    for byte in session.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("external-{hash:016x}")
 }
 
 fn random_id() -> String {
@@ -481,7 +541,7 @@ fn graphical_environment() -> HashMap<String, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{normalized_name, valid_id};
+    use super::{external_id, normalized_name, valid_id};
 
     #[test]
     fn accepts_only_safe_ids() {
@@ -493,5 +553,13 @@ mod tests {
     #[test]
     fn normalizes_blank_name() {
         assert_eq!(normalized_name("  ", "abc").expect("name"), "Terminal abc");
+    }
+
+    #[test]
+    fn external_ids_are_stable_and_safe() {
+        let first = external_id("manual-work");
+        assert_eq!(first, external_id("manual-work"));
+        assert!(valid_id(&first));
+        assert_ne!(first, external_id("other-work"));
     }
 }

@@ -151,6 +151,10 @@ async fn handle_connection(stream: UnixStream, manager: Arc<SessionManager>) -> 
             Ok(value) => Response::ok(value),
             Err(error) => Response::error(error.to_string()),
         },
+        Request::Import { id } => match manager.import(&id).await {
+            Ok(value) => Response::ok(value),
+            Err(error) => Response::error(error.to_string()),
+        },
         Request::Attach { .. } => unreachable!(),
     };
     writer

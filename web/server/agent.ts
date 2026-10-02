@@ -1,5 +1,4 @@
 import net from "node:net";
-import fs from "node:fs";
 
 export type Session = {
   id: string;
@@ -10,6 +9,7 @@ export type Session = {
   created_at: string;
   status: string;
   local_window_open: boolean;
+  managed: boolean;
 };
 
 type AgentResponse<T> = {
@@ -54,6 +54,10 @@ export class AgentClient {
     return this.request<Session>({ type: "open_local", id });
   }
 
+  async importSession(id: string): Promise<Session> {
+    return this.request<Session>({ type: "import", id });
+  }
+
   attach(
     id: string,
     cols: number,
@@ -88,7 +92,7 @@ export class AgentClient {
       }
     });
     socket.once("error", (error) => {
-      if (!closed) onFrame({ type: "error", message: error.message });
+      if (!closed) onFrame({ type: "error", message: unavailableMessage(error) });
     });
     socket.once("close", () => {
       closed = true;
@@ -111,11 +115,8 @@ export class AgentClient {
 
   private request<T>(message: object): Promise<T> {
     return new Promise((resolve, reject) => {
-      if (!fs.existsSync(this.socketPath)) {
-        reject(new AgentError("Host agent socket is not available"));
-        return;
-      }
       const socket = net.createConnection(this.socketPath);
+      let settled = false;
       let buffer = "";
       socket.setEncoding("utf8");
       socket.on("data", (chunk: string) => {
@@ -130,16 +131,33 @@ export class AgentClient {
         const line = buffer.slice(0, newline);
         try {
           const response = JSON.parse(line) as AgentResponse<T>;
-          if (response.ok && response.result !== undefined) resolve(response.result);
-          else reject(new AgentError(response.error ?? "Host agent request failed"));
+          if (response.ok && response.result !== undefined) {
+            settled = true;
+            resolve(response.result);
+          } else {
+            settled = true;
+            reject(new AgentError(response.error ?? "Host agent request failed"));
+          }
         } catch (error) {
           reject(error);
         } finally {
           socket.end();
         }
       });
-      socket.once("error", (error) => reject(new AgentError(error.message)));
+      socket.once("error", (error) => {
+        if (!settled) {
+          settled = true;
+          reject(new AgentError(unavailableMessage(error)));
+        }
+      });
       socket.once("connect", () => socket.write(`${JSON.stringify(message)}\n`));
     });
   }
+}
+
+function unavailableMessage(error: Error & { code?: string }): string {
+  if (error.code === "ENOENT" || error.code === "ECONNREFUSED" || error.code === "ENOTSOCK") {
+    return "Host agent is unavailable. Start controlweb-agent.service and retry.";
+  }
+  return error.message;
 }

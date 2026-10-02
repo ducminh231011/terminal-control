@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source .env
 export PATH="$(pwd)/.local/bin:$PATH"
+mkdir -m 700 -p "$WEBTERM_RUNTIME_DIR" "$WEBTERM_STATE_DIR"
 systemctl --user import-environment WAYLAND_DISPLAY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP XDG_SESSION_TYPE DISPLAY PATH TERMINAL
 systemctl --user enable --now controlweb-agent.service
 for _ in {1..50}; do [[ -S "$WEBTERM_RUNTIME_DIR/agent.sock" ]] && break; sleep 0.1; done
