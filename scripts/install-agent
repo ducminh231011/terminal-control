@@ -16,6 +16,8 @@ if ! "$tmux_bin" -V >/dev/null 2>&1; then
   exit 1
 fi
 sed -e "s#@PROJECT_DIR@#$project_dir#g" -e "s#@USER@#$USER#g" -e "s#@TMUX_BIN@#$tmux_bin#g" systemd/controlweb-agent.service.in > "$HOME/.config/systemd/user/controlweb-agent.service"
+sed -e "s#@PROJECT_DIR@#$project_dir#g" -e "s#@TMUX_BIN@#$tmux_bin#g" scripts/controlweb-terminal > "$HOME/.local/bin/controlweb-terminal"
+chmod 755 "$HOME/.local/bin/controlweb-terminal"
 systemctl --user daemon-reload
-echo "Installed the project-owned host agent and user unit using $tmux_bin."
+echo "Installed the project-owned host agent, terminal launcher, and user unit using $tmux_bin."
 echo "No service was enabled or started. Run make enable-agent during final activation."

@@ -32,7 +32,24 @@ The `docker compose ... down` command above removes only the ControlWeb containe
 ./scripts/uninstall-agent
 ```
 
-This removes only the ControlWeb user unit and binary. Remove only the private `.runtime/auth-token` and `.local/state/sessions.json` files if their contents are no longer needed. The source checkout and `.env` are independent; preserve both if reinstalling.
+This removes only the ControlWeb user unit, binary, and `controlweb-terminal` launcher. Remove only the private `.runtime/auth-token` and `.local/state/sessions.json` files if their contents are no longer needed. The source checkout and `.env` are independent; preserve both if reinstalling.
+
+## Restore the Niri terminal shortcut
+
+The ControlWeb activation changes only `Mod+Return` in the included keybind file:
+
+```kdl
+Mod+Return hotkey-overlay-title="Open Terminal: Kitty" { spawn "kitty"; }
+```
+
+The pre-change copy is saved as `$HOME/.config/niri/cfg/keybinds.kdl.controlweb-before`. To restore the previous shortcut, replace the active file from that backup and reload the current configuration:
+
+```bash
+cp "$HOME/.config/niri/cfg/keybinds.kdl.controlweb-before" "$HOME/.config/niri/cfg/keybinds.kdl"
+niri msg action load-config-file
+```
+
+If the backup is unavailable, restore the exact `Mod+Return` line above, then run the same reload command. Existing tmux sessions are not affected by either rollback step.
 
 If the distribution does not provide `tmux`, the setup uses a project-local build at `.local/bin/tmux`; remove `.local/` only after stopping the application if that binary is no longer needed.
 

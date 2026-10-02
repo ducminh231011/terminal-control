@@ -56,6 +56,13 @@ fn path_from_env(name: &str, default: &str) -> Result<PathBuf> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let config = Config::from_env()?;
+    let arguments: Vec<_> = env::args().skip(1).collect();
+    if arguments
+        .first()
+        .is_some_and(|argument| argument == "--launch-terminal")
+    {
+        return launch_terminal_client(&config, &arguments[1..]).await;
+    }
     tokio::fs::create_dir_all(&config.runtime_dir).await?;
     tokio::fs::create_dir_all(&config.state_dir).await?;
     enforce_runtime_directory(&config.runtime_dir)?;
@@ -139,6 +146,15 @@ async fn handle_connection(stream: UnixStream, manager: Arc<SessionManager>) -> 
     let response = match request {
         Request::List => response_for_result(manager.list().await),
         Request::ListLocalTerminals => response_for_result(manager.list_local_terminals().await),
+        Request::FocusLocalTerminal { id } => {
+            response_for_result(manager.focus_local_terminal(&id).await)
+        }
+        Request::ReopenLocalTerminal { id } => {
+            response_for_result(manager.reopen_local_terminal(&id).await)
+        }
+        Request::LaunchTerminal { cwd, name } => {
+            response_for_result(manager.launch_terminal(name, cwd).await)
+        }
         Request::GetPreferences => response_for_result(manager.preferences().await),
         Request::SetPreferences {
             open_locally_on_create,
@@ -173,4 +189,37 @@ fn response_for_result<T: serde::Serialize>(result: Result<T>) -> Response {
 
 fn response_for_error(error: anyhow::Error) -> Response {
     Response::error_with_code(error.to_string(), error_code(&error))
+}
+
+async fn launch_terminal_client(config: &Config, arguments: &[String]) -> Result<()> {
+    let cwd = argument_value(arguments, "--cwd");
+    let name = argument_value(arguments, "--name");
+    let request = Request::LaunchTerminal { cwd, name };
+    let mut stream = UnixStream::connect(&config.socket_path)
+        .await
+        .with_context(|| format!("connect host agent socket {}", config.socket_path.display()))?;
+    stream
+        .write_all(format!("{}\n", serde_json::to_string(&request)?).as_bytes())
+        .await?;
+    let mut response_line = String::new();
+    BufReader::new(&mut stream)
+        .read_line(&mut response_line)
+        .await?;
+    let response: Response =
+        serde_json::from_str(&response_line).context("decode agent response")?;
+    if response.ok {
+        return Ok(());
+    }
+    bail!(
+        response
+            .error
+            .unwrap_or_else(|| "host agent request failed".to_owned())
+    );
+}
+
+fn argument_value(arguments: &[String], name: &str) -> Option<String> {
+    arguments
+        .windows(2)
+        .find(|pair| pair[0] == name)
+        .map(|pair| pair[1].clone())
 }

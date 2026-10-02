@@ -68,6 +68,14 @@ export class AgentClient {
     return this.request<LocalTerminal[]>({ type: "list_local_terminals" });
   }
 
+  async focusLocalTerminal(id: string): Promise<boolean> {
+    return this.request<boolean>({ type: "focus_local_terminal", id });
+  }
+
+  async reopenLocalTerminal(id: string): Promise<Session> {
+    return this.request<Session>({ type: "reopen_local_terminal", id });
+  }
+
   async preferences(): Promise<TerminalPreferences> {
     return this.request<TerminalPreferences>({ type: "get_preferences" });
   }

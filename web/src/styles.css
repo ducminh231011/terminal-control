@@ -14,6 +14,9 @@ button { cursor: pointer; }
 .session-group-label { color: #63d7ff; font-size: 10px; font-weight: 800; letter-spacing: .14em; padding: 8px 9px 3px; }
 .session-item { display: flex; align-items: center; gap: 9px; text-align: left; color: #d9e2ef; border: 1px solid transparent; background: transparent; border-radius: 8px; padding: 11px 9px; min-width: 0; }
 .local-only { cursor: default; opacity: .82; }
+.local-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+.local-actions button { border: 1px solid #34475a; background: #111c27; color: #cbd9e8; border-radius: 5px; padding: 4px 6px; font-size: 10px; }
+.local-actions button:disabled { cursor: not-allowed; opacity: .5; }
 .session-item:hover { background: #14202c; }
 .session-item.selected { background: #183344; border-color: #2c7187; }
 .status-dot { flex: 0 0 8px; width: 8px; height: 8px; border-radius: 50%; background: #667687; }
@@ -53,4 +56,5 @@ button { cursor: pointer; }
 .login-card button { width: 100%; }
 .error { color: #ffb5b5; font-size: 13px; margin-top: 10px; }
 .toast { position: absolute; bottom: 22px; right: 22px; border: 1px solid #75414b; background: #29151a; border-radius: 8px; padding: 10px 12px; }
+.toast.notice { border-color: #2e819c; background: #123342; color: #dff8ff; }
 @media (max-width: 760px) { .app-shell { display: block; height: auto; min-height: 100dvh; } .sidebar { width: 100%; height: auto; max-height: 38vh; border-right: 0; border-bottom: 1px solid #202b38; padding: 12px; } .sidebar-head { gap: 10px; } .session-list { max-height: 22vh; } .workspace { height: 62vh; min-height: 420px; } .workspace-head { padding: 12px; align-items: flex-start; } .workspace-actions { gap: 5px; } .workspace-actions button { padding: 7px 8px; } .terminal-pane { padding: 8px; } .terminal-container { padding: 4px; } }

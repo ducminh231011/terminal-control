@@ -23,6 +23,13 @@ pub struct LocalTerminal {
     pub attachable: bool,
 }
 
+pub fn find(id: &str, tmux_bin: &str, control_socket: &str) -> Result<LocalTerminal> {
+    discover(tmux_bin, control_socket)?
+        .into_iter()
+        .find(|terminal| terminal.id == id)
+        .ok_or_else(|| anyhow::anyhow!("local terminal is no longer available"))
+}
+
 #[derive(Debug, Clone)]
 struct ProcessInfo {
     pid: u32,

@@ -26,6 +26,7 @@ type LocalTerminal = {
   shell: string;
   cwd: string;
   pid: number;
+  window_id?: number;
   focused: boolean;
   attachable: boolean;
 };
@@ -74,6 +75,7 @@ export function App() {
   const [localTerminals, setLocalTerminals] = useState<LocalTerminal[]>([]);
   const [selectedId, setSelectedId] = useState(() => localStorage.getItem("controlweb.selected") ?? "");
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [dependencyError, setDependencyError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [autoOpenWeb, setAutoOpenWeb] = useState(() => storedBoolean("controlweb.auto_open_web", true));
@@ -176,6 +178,29 @@ export function App() {
     } catch (requestError) { setError(requestError instanceof Error ? requestError.message : "Unable to open local terminal"); }
   };
 
+  const focusLocalTerminal = async (terminal: LocalTerminal) => {
+    try {
+      await api(`/api/local-terminals/${terminal.id}/focus`, { method: "POST" });
+      setNotice(`Focused ${terminal.emulator} window.`);
+      setError("");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Unable to focus local terminal");
+    }
+  };
+
+  const reopenLocalTerminal = async (terminal: LocalTerminal) => {
+    try {
+      const created = await api<Session>(`/api/local-terminals/${terminal.id}/reopen-managed`, { method: "POST" });
+      localStorage.setItem("controlweb.last_directory", created.cwd);
+      setSelectedId(created.id);
+      await refresh(created.id);
+      setNotice(`Created ${created.name} as a new managed session. The original local terminal was not changed.`);
+      setError("");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Unable to reopen local terminal");
+    }
+  };
+
   const updateOpenLocallyOnCreate = async (enabled: boolean) => {
     const previous = openLocallyOnCreate;
     setOpenLocallyOnCreate(enabled);
@@ -223,7 +248,11 @@ export function App() {
   }
 
   const selected = sessions.find((session) => session.id === selectedId);
-  return <main className="app-shell"><aside className="sidebar"><div className="sidebar-head"><div><div className="brand">CONTROLWEB</div><div className="muted">Persistent host sessions</div></div><button className="new-button" onClick={() => void createSession()}>+ New Terminal</button><button className="secondary-button" onClick={() => void createSession(true)}>New Terminal…</button></div><div className="session-list"><div className="session-group-label">ATTACHABLE</div>{sessions.map((session) => <button key={session.id} className={`session-item ${session.id === selectedId ? "selected" : ""}`} onClick={() => setSelectedId(session.id)}><span className={`status-dot ${session.status === "attached" ? "online" : ""}`} /><span className="session-copy"><strong>{session.name}</strong><small>{session.managed ? "Managed tmux" : "External tmux"} · {session.cwd}</small></span><span className="session-state">{session.managed ? "Managed" : "External"}</span></button>)}{sessions.length === 0 && <div className="empty">{dependencyError || <>No tmux sessions found.<br />Create one to get started.</>}</div>}{localTerminals.length > 0 && <><div className="session-group-label">LOCAL TERMINALS</div>{localTerminals.map((terminal) => <div key={terminal.id} className="session-item local-only"><span className="status-dot" /><span className="session-copy"><strong>{terminal.title}</strong><small>{terminal.emulator} · {terminal.command} · {terminal.tty} · {terminal.cwd}</small></span><span className="session-state">Local only</span></div>)}</>}</div><button className="settings-button" onClick={() => setSettingsOpen((open) => !open)}>Settings</button>{settingsOpen && <section className="settings-panel"><h2>Settings</h2><label><input type="checkbox" checked={autoOpenWeb} onChange={(event) => setAutoOpenWeb(event.target.checked)} /> Auto-open new terminal in web</label><label><input type="checkbox" checked={openLocallyOnCreate} onChange={(event) => void updateOpenLocallyOnCreate(event.target.checked)} /> Open locally when creating</label><label>Default initial directory<select value={directoryMode} onChange={(event) => setDirectoryMode(event.target.value)}><option value="home">Home</option><option value="last">Last used directory</option><option value="custom">Custom path</option></select></label>{directoryMode === "custom" && <input value={customDirectory} onChange={(event) => setCustomDirectory(event.target.value)} placeholder="/home/minh" /> }<button className="secondary-button" onClick={() => void createSession(true)}>New Terminal…</button><form onSubmit={(event) => void changePassword(event)}><h3>Change password</h3><input type="password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} placeholder="Current password" autoComplete="current-password" /><input type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} placeholder="New password" autoComplete="new-password" /><button type="submit">Update password</button>{passwordMessage && <div className="muted">{passwordMessage}</div>}</form><p className="muted">External tmux sessions are attachable. Local terminals outside tmux are informational only and cannot be safely attached retroactively.</p></section>}</aside><section className="workspace">{selected ? <><header className="workspace-head"><div><h1>{selected.name}</h1><div className="session-meta">{selected.shell} · {selected.cwd} · {selected.managed ? "Managed" : "External"}</div></div><div className="workspace-actions"><button onClick={() => void openLocal(selected)}>Open locally</button>{selected.managed ? <><button onClick={() => void renameSession(selected)}>Rename</button><button className="danger" onClick={() => void killSession(selected)}>Terminate</button></> : <button onClick={() => void importSession(selected)}>Import / Manage</button>}</div></header><TerminalView key={selected.id} session={selected} onError={setError} onConnected={refreshSelected} /></> : <div className="welcome"><div className="brand">CONTROLWEB</div><h1>Your terminals, wherever you are.</h1><p>Create a persistent host terminal to begin.</p><button className="new-button" onClick={() => void createSession()}>+ New Terminal</button></div>}{error && <div className="toast error">{error}</div>}</section></main>;
+  return <main className="app-shell"><aside className="sidebar"><div className="sidebar-head"><div><div className="brand">CONTROLWEB</div><div className="muted">Persistent host sessions</div></div><button className="new-button" onClick={() => void createSession()}>+ New Terminal</button><button className="secondary-button" onClick={() => void createSession(true)}>New Terminal…</button></div><div className="session-list"><div className="session-group-label">ATTACHABLE</div>{sessions.map((session) => <button key={session.id} className={`session-item ${session.id === selectedId ? "selected" : ""}`} onClick={() => setSelectedId(session.id)}><span className={`status-dot ${session.status === "attached" ? "online" : ""}`} /><span className="session-copy"><strong>{session.name}</strong><small>{session.managed ? "Managed tmux" : "External tmux"} · {session.cwd}</small></span><span className="session-state">{session.managed ? "Managed" : "External"}</span></button>)}{sessions.length === 0 && <div className="empty">{dependencyError || <>No tmux sessions found.<br />Create one to get started.</>}</div>}{localTerminals.length > 0 && <><div className="session-group-label">LOCAL TERMINALS</div>{localTerminals.map((terminal) => <LocalTerminalItem key={terminal.id} terminal={terminal} onFocus={() => void focusLocalTerminal(terminal)} onReopen={() => void reopenLocalTerminal(terminal)} />)}</>}</div><button className="settings-button" onClick={() => setSettingsOpen((open) => !open)}>Settings</button>{settingsOpen && <section className="settings-panel"><h2>Settings</h2><label><input type="checkbox" checked={autoOpenWeb} onChange={(event) => setAutoOpenWeb(event.target.checked)} /> Auto-open new terminal in web</label><label><input type="checkbox" checked={openLocallyOnCreate} onChange={(event) => void updateOpenLocallyOnCreate(event.target.checked)} /> Open locally when creating</label><label>Default initial directory<select value={directoryMode} onChange={(event) => setDirectoryMode(event.target.value)}><option value="home">Home</option><option value="last">Last used directory</option><option value="custom">Custom path</option></select></label>{directoryMode === "custom" && <input value={customDirectory} onChange={(event) => setCustomDirectory(event.target.value)} placeholder="/home/minh" /> }<button className="secondary-button" onClick={() => void createSession(true)}>New Terminal…</button><form onSubmit={(event) => void changePassword(event)}><h3>Change password</h3><input type="password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} placeholder="Current password" autoComplete="current-password" /><input type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} placeholder="New password" autoComplete="new-password" /><button type="submit">Update password</button>{passwordMessage && <div className="muted">{passwordMessage}</div>}</form><p className="muted">External tmux sessions are attachable. Local terminals outside tmux are informational only and cannot be safely attached retroactively.</p></section>}</aside><section className="workspace">{selected ? <><header className="workspace-head"><div><h1>{selected.name}</h1><div className="session-meta">{selected.shell} · {selected.cwd} · {selected.managed ? "Managed" : "External"}</div></div><div className="workspace-actions"><button onClick={() => void openLocal(selected)}>Open locally</button>{selected.managed ? <><button onClick={() => void renameSession(selected)}>Rename</button><button className="danger" onClick={() => void killSession(selected)}>Terminate</button></> : <button onClick={() => void importSession(selected)}>Import / Manage</button>}</div></header><TerminalView key={selected.id} session={selected} onError={setError} onConnected={refreshSelected} /></> : <div className="welcome"><div className="brand">CONTROLWEB</div><h1>Your terminals, wherever you are.</h1><p>Create a persistent host terminal to begin.</p><button className="new-button" onClick={() => void createSession()}>+ New Terminal</button></div>}{notice && <div className="toast notice">{notice}</div>}{error && <div className="toast error">{error}</div>}</section></main>;
+}
+
+function LocalTerminalItem({ terminal, onFocus, onReopen }: { terminal: LocalTerminal; onFocus: () => void; onReopen: () => void }) {
+  return <div className="session-item local-only"><span className="status-dot" /><span className="session-copy"><strong>{terminal.title}</strong><small>{terminal.emulator} · {terminal.command} · {terminal.tty} · {terminal.cwd}</small><span className="local-actions"><button type="button" onClick={onFocus} disabled={terminal.window_id === undefined}>Focus</button><button type="button" onClick={onReopen}>Reopen as managed</button></span></span><span className="session-state">Local only</span></div>;
 }
 
 function TerminalView({ session, onError, onConnected }: { session: Session; onError: (message: string) => void; onConnected: () => void }) {

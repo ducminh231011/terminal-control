@@ -31,14 +31,17 @@ printf 'tmux: %s\n' "$tmux_bin"
 check test -x "$tmux_bin"
 printf 'tmux version: '
 if "$tmux_bin" -V; then :; else failures=$((failures + 1)); fi
+configured_tmux_bin="$tmux_bin"
 service_tmux_bin="$(systemctl --user show controlweb-agent.service -p Environment --value 2>/dev/null | sed -n 's/.*WEBTERM_TMUX_BIN=\([^ ]*\).*/\1/p')"
 if [[ -n "$service_tmux_bin" ]]; then
+  tmux_bin="$service_tmux_bin"
   check test "$service_tmux_bin" = "$tmux_bin"
   check "$service_tmux_bin" -V
 else
   echo "FAIL: controlweb-agent.service tmux environment is unavailable" >&2
   failures=$((failures + 1))
 fi
+check test -x "$HOME/.local/bin/controlweb-terminal"
 agent_pid="$(systemctl --user show controlweb-agent.service -p MainPID --value 2>/dev/null || true)"
 if [[ "$agent_pid" =~ ^[0-9]+$ && -r "/proc/$agent_pid/status" ]]; then
   no_new_privs="$(sed -n 's/^NoNewPrivs:[[:space:]]*//p' "/proc/$agent_pid/status")"

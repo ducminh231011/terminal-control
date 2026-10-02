@@ -7,7 +7,7 @@ use chrono::{Local, TimeZone, Utc};
 use portable_pty::{CommandBuilder, PtySize, native_pty_system};
 use rand::distr::{Alphanumeric, SampleString};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fmt;
 use std::io::{Read, Write};
@@ -210,6 +210,38 @@ impl SessionManager {
         )?)
     }
 
+    pub async fn focus_local_terminal(&self, id: &str) -> Result<bool> {
+        self.ensure_tmux_available().await?;
+        let terminal = crate::inventory::find(id, &self.tmux_bin, &self.control_socket)?;
+        let window_id = terminal
+            .window_id
+            .ok_or_else(|| anyhow!("Niri window information is unavailable for this terminal"))?;
+        let environment = graphical_environment();
+        CompositorAdapter::detect(&environment).focus_window(window_id, &environment)?;
+        Ok(true)
+    }
+
+    pub async fn reopen_local_terminal(&self, id: &str) -> Result<SessionMetadata> {
+        self.ensure_tmux_available().await?;
+        let terminal = crate::inventory::find(id, &self.tmux_bin, &self.control_socket)?;
+        let shell = resolve_shell(&terminal.shell)?;
+        let name = reopened_name(&terminal);
+        let session = self
+            .create_with_shell(Some(name), Some(terminal.cwd.clone()), Some(shell))
+            .await?;
+        self.open_local(&session.id).await
+    }
+
+    pub async fn launch_terminal(
+        &self,
+        name: Option<String>,
+        cwd: Option<String>,
+    ) -> Result<SessionMetadata> {
+        self.ensure_tmux_available().await?;
+        let session = self.create(name, cwd).await?;
+        self.open_local(&session.id).await
+    }
+
     pub async fn preferences(&self) -> Result<TerminalPreferences> {
         Ok(self.preferences.lock().expect("preferences mutex").clone())
     }
@@ -228,11 +260,20 @@ impl SessionManager {
         name: Option<String>,
         cwd: Option<String>,
     ) -> Result<SessionMetadata> {
+        self.create_with_shell(name, cwd, None).await
+    }
+
+    async fn create_with_shell(
+        &self,
+        name: Option<String>,
+        cwd: Option<String>,
+        shell: Option<String>,
+    ) -> Result<SessionMetadata> {
         self.ensure_tmux_available().await?;
         let id = random_id();
         let tmux_session = format!("{PREFIX}{id}");
         let cwd = validated_cwd(cwd)?;
-        let shell = default_shell();
+        let shell = shell.unwrap_or_else(default_shell);
         if !Path::new(&shell).is_file() {
             bail!("configured shell does not exist: {shell}");
         }
@@ -248,9 +289,10 @@ impl SessionManager {
                 String::from_utf8_lossy(&output.stderr).trim()
             );
         }
+        let display_name = self.next_session_name(name.as_deref(), &id).await?;
         let metadata = SessionMetadata {
             id: id.clone(),
-            name: normalized_name(name.as_deref().unwrap_or("Terminal"), &id)?,
+            name: display_name,
             tmux_session,
             cwd,
             shell,
@@ -642,6 +684,86 @@ fn default_shell() -> String {
 
 fn default_open_locally_on_create() -> bool {
     true
+}
+
+impl SessionManager {
+    async fn next_session_name(&self, name: Option<&str>, id: &str) -> Result<String> {
+        let mut used = self
+            .metadata
+            .lock()
+            .expect("session metadata mutex")
+            .sessions
+            .values()
+            .map(|session| session.name.clone())
+            .collect::<HashSet<_>>();
+        for socket in [None, Some(self.control_socket.as_str())] {
+            let output = self
+                .run_tmux_on(socket, &["list-sessions", "-F", "#{session_name}"])
+                .await?;
+            if output.status.success() {
+                used.extend(
+                    String::from_utf8_lossy(&output.stdout)
+                        .lines()
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_owned),
+                );
+            }
+        }
+        let requested = name.map(str::trim).filter(|value| !value.is_empty());
+        if requested.is_some_and(|value| value != "Terminal") {
+            return normalized_name(requested.unwrap_or_default(), id);
+        }
+        for index in 1..=1000 {
+            let candidate = if index == 1 {
+                "Terminal".to_owned()
+            } else {
+                format!("Terminal {index}")
+            };
+            if !used.contains(&candidate) {
+                return Ok(candidate);
+            }
+        }
+        normalized_name("Terminal", id)
+    }
+}
+
+fn reopened_name(terminal: &LocalTerminal) -> String {
+    let base = if terminal.title.trim().is_empty() {
+        terminal.command.trim()
+    } else {
+        terminal.title.trim()
+    };
+    let base = base.replace(['\r', '\n'], " ");
+    let base = base.trim();
+    let base = if base.is_empty() { "Terminal" } else { base };
+    let suffix = " (new managed session)";
+    let max_base = 80usize.saturating_sub(suffix.len());
+    format!(
+        "{}{}",
+        base.chars().take(max_base).collect::<String>(),
+        suffix
+    )
+}
+
+fn resolve_shell(shell: &str) -> Result<String> {
+    let name = Path::new(shell)
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or(shell);
+    if !matches!(name, "bash" | "fish" | "ksh" | "sh" | "tcsh" | "zsh") {
+        bail!("local terminal shell is not supported: {shell}");
+    }
+    if Path::new(shell).is_file() {
+        return Ok(shell.to_owned());
+    }
+    let path = env::var_os("PATH").unwrap_or_default();
+    for directory in env::split_paths(&path) {
+        let candidate = directory.join(name);
+        if candidate.is_file() {
+            return Ok(candidate.to_string_lossy().into_owned());
+        }
+    }
+    bail!("local terminal shell executable was not found: {shell}")
 }
 
 fn validated_cwd(cwd: Option<String>) -> Result<String> {

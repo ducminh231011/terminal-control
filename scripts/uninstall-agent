@@ -2,7 +2,6 @@
 set -euo pipefail
 
 systemctl --user disable --now controlweb-agent.service 2>/dev/null || true
-rm -f "$HOME/.config/systemd/user/controlweb-agent.service" "$HOME/.local/bin/controlweb-agent"
+rm -f "$HOME/.config/systemd/user/controlweb-agent.service" "$HOME/.local/bin/controlweb-agent" "$HOME/.local/bin/controlweb-terminal"
 systemctl --user daemon-reload
-echo "Removed only the Controlweb user service and binary. tmux sessions were preserved."
-
+echo "Removed only the Controlweb user service, binary, and launcher. tmux sessions were preserved."

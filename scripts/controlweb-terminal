@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+project_dir="@PROJECT_DIR@"
+export WEBTERM_RUNTIME_DIR="$project_dir/.runtime"
+export WEBTERM_STATE_DIR="$project_dir/.local/state"
+export WEBTERM_TMUX_BIN="@TMUX_BIN@"
+export WEBTERM_TMUX_SOCKET=controlweb
+
+cwd="$(pwd -P 2>/dev/null || printf '%s' "$HOME")"
+if [[ ! -d "$cwd" || ! -r "$cwd" || ! -x "$cwd" ]]; then
+  cwd="$HOME"
+fi
+
+exec "$HOME/.local/bin/controlweb-agent" --launch-terminal --cwd "$cwd"

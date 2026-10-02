@@ -44,6 +44,33 @@ impl CompositorAdapter {
             .with_context(|| format!("launch {terminal} for {session} under {:?}", self))?;
         Ok(())
     }
+
+    pub fn focus_window(
+        &self,
+        window_id: u64,
+        environment: &HashMap<String, String>,
+    ) -> Result<()> {
+        if !matches!(self, Self::Niri) {
+            return Err(anyhow!(
+                "focusing local windows is only supported under Niri"
+            ));
+        }
+        let status = Command::new("niri")
+            .args([
+                "msg",
+                "action",
+                "focus-window",
+                "--id",
+                &window_id.to_string(),
+            ])
+            .envs(environment)
+            .status()
+            .context("run niri focus-window")?;
+        if !status.success() {
+            return Err(anyhow!("Niri could not focus window {window_id}"));
+        }
+        Ok(())
+    }
 }
 
 fn detect_terminal(environment: &HashMap<String, String>) -> Result<String> {

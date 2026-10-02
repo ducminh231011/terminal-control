@@ -11,6 +11,8 @@ Controlweb is a self-hosted browser terminal workspace split across a native hos
 - **Unix socket:** A project-owned runtime directory with restrictive permissions is mounted into Docker. The web service resolves the socket path on each connection, so an agent restart that replaces `agent.sock` is visible without recreating the container. Docker receives no broad host filesystem, Docker socket, host PID namespace, or privileged capabilities.
 - **tmux model:** ControlWeb-created terminals use `webterm-<id>` sessions on a ControlWeb-specific tmux socket, while the agent also discovers sessions on both that socket and the user's default tmux socket. Browser connections, local windows, and manual SSH clients can attach to the same tmux session.
 - **tmux executable:** The installer uses the executable backing an already-running user tmux server when one exists. This prevents an incompatible client/server pair, such as a system tmux client talking to a project-local tmux server, from producing `open terminal failed: not a terminal`.
+- **Local terminal migration:** Existing non-tmux terminals are inventoried as `Local only`. Reopening one creates a new managed session with its cwd and shell where available; it never hijacks or terminates the original process tree.
+- **Terminal launcher:** `controlweb-terminal` creates and opens a new managed tmux session from the caller's validated cwd. The Niri `Mod+Return` binding uses this launcher, while Kitty remains the actual emulator.
 
 ## Terminal flow
 

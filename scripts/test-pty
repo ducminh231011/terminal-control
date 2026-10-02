@@ -5,7 +5,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source .env
 export WEBTERM_AUTH_TOKEN
 
-tmux_bin="${WEBTERM_TMUX_BIN:-$(./scripts/resolve-tmux)}"
+service_tmux_bin="$(systemctl --user show controlweb-agent.service -p Environment --value 2>/dev/null | sed -n 's/.*WEBTERM_TMUX_BIN=\([^ ]*\).*/\1/p')"
+tmux_bin="${service_tmux_bin:-${WEBTERM_TMUX_BIN:-$(./scripts/resolve-tmux)}}"
 export WEBTERM_TMUX_BIN="$tmux_bin"
 "$tmux_bin" -V
 

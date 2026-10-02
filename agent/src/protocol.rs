@@ -3,11 +3,21 @@ use serde::{Deserialize, Serialize};
 
 pub const MAX_AGENT_FRAME_BYTES: usize = 128 * 1024;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request {
     List,
     ListLocalTerminals,
+    FocusLocalTerminal {
+        id: String,
+    },
+    ReopenLocalTerminal {
+        id: String,
+    },
+    LaunchTerminal {
+        cwd: Option<String>,
+        name: Option<String>,
+    },
     GetPreferences,
     SetPreferences {
         open_locally_on_create: bool,
@@ -59,7 +69,7 @@ pub enum AttachOutput {
     Exited,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct Response {
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]

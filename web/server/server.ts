@@ -159,6 +159,22 @@ app.get("/api/local-terminals", requireAuth, async (_request, response) => {
   }
 });
 
+app.post("/api/local-terminals/:id/focus", requireAuth, async (request, response) => {
+  try {
+    response.json({ ok: await agent.focusLocalTerminal(String(request.params.id)) });
+  } catch (error) {
+    sendError(response, error);
+  }
+});
+
+app.post("/api/local-terminals/:id/reopen-managed", requireAuth, async (request, response) => {
+  try {
+    response.status(201).json(await agent.reopenLocalTerminal(String(request.params.id)));
+  } catch (error) {
+    sendError(response, error);
+  }
+});
+
 app.get("/api/preferences", requireAuth, async (_request, response) => {
   try {
     response.json(await agent.preferences());
