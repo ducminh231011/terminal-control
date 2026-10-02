@@ -4,7 +4,7 @@ mod sessions;
 
 use anyhow::{Context, Result, bail};
 use protocol::{MAX_AGENT_FRAME_BYTES, Request, Response};
-use sessions::SessionManager;
+use sessions::{SessionManager, error_code};
 use std::env;
 use std::os::unix::fs::FileTypeExt;
 use std::path::PathBuf;
@@ -121,7 +121,7 @@ async fn handle_connection(stream: UnixStream, manager: Arc<SessionManager>) -> 
             .attach(&mut reader, &mut writer, &id, cols, rows)
             .await
         {
-            let response = Response::error(error.to_string());
+            let response = response_for_error(error);
             writer
                 .write_all(serde_json::to_string(&response)?.as_bytes())
                 .await?;
@@ -131,30 +131,12 @@ async fn handle_connection(stream: UnixStream, manager: Arc<SessionManager>) -> 
     }
 
     let response = match request {
-        Request::List => match manager.list().await {
-            Ok(value) => Response::ok(value),
-            Err(error) => Response::error(error.to_string()),
-        },
-        Request::Create { name, cwd } => match manager.create(name, cwd).await {
-            Ok(value) => Response::ok(value),
-            Err(error) => Response::error(error.to_string()),
-        },
-        Request::Rename { id, name } => match manager.rename(&id, name).await {
-            Ok(value) => Response::ok(value),
-            Err(error) => Response::error(error.to_string()),
-        },
-        Request::Kill { id } => match manager.kill(&id).await {
-            Ok(value) => Response::ok(value),
-            Err(error) => Response::error(error.to_string()),
-        },
-        Request::OpenLocal { id } => match manager.open_local(&id).await {
-            Ok(value) => Response::ok(value),
-            Err(error) => Response::error(error.to_string()),
-        },
-        Request::Import { id } => match manager.import(&id).await {
-            Ok(value) => Response::ok(value),
-            Err(error) => Response::error(error.to_string()),
-        },
+        Request::List => response_for_result(manager.list().await),
+        Request::Create { name, cwd } => response_for_result(manager.create(name, cwd).await),
+        Request::Rename { id, name } => response_for_result(manager.rename(&id, name).await),
+        Request::Kill { id } => response_for_result(manager.kill(&id).await),
+        Request::OpenLocal { id } => response_for_result(manager.open_local(&id).await),
+        Request::Import { id } => response_for_result(manager.import(&id).await),
         Request::Attach { .. } => unreachable!(),
     };
     writer
@@ -163,4 +145,15 @@ async fn handle_connection(stream: UnixStream, manager: Arc<SessionManager>) -> 
     writer.write_all(b"\n").await?;
     writer.shutdown().await?;
     Ok(())
+}
+
+fn response_for_result<T: serde::Serialize>(result: Result<T>) -> Response {
+    match result {
+        Ok(value) => Response::ok(value),
+        Err(error) => response_for_error(error),
+    }
+}
+
+fn response_for_error(error: anyhow::Error) -> Response {
+    Response::error_with_code(error.to_string(), error_code(&error))
 }

@@ -54,6 +54,8 @@ pub struct Response {
     pub result: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
 }
 
 impl Response {
@@ -62,14 +64,16 @@ impl Response {
             ok: true,
             result: Some(serde_json::to_value(value).expect("serializable agent response")),
             error: None,
+            error_code: None,
         }
     }
 
-    pub fn error(message: impl Into<String>) -> Self {
+    pub fn error_with_code(message: impl Into<String>, code: Option<&str>) -> Self {
         Self {
             ok: false,
             result: None,
             error: Some(message.into()),
+            error_code: code.map(str::to_owned),
         }
     }
 }

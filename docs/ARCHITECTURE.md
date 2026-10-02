@@ -8,7 +8,7 @@ Controlweb is a self-hosted browser terminal workspace split across a native hos
 - **Web backend:** A Node.js HTTP/WebSocket server in Docker. It authenticates requests, validates origins, exposes session metadata actions, and proxies terminal frames to the Unix socket.
 - **Host agent:** A Rust process running as the normal desktop user. It owns tmux lifecycle, attaches tmux clients through real PTYs, resizes PTYs, stores application metadata, and launches a local terminal emulator.
 - **Unix socket:** A project-owned runtime directory with restrictive permissions is mounted into Docker. The web service resolves the socket path on each connection, so an agent restart that replaces `agent.sock` is visible without recreating the container. Docker receives no broad host filesystem, Docker socket, host PID namespace, or privileged capabilities.
-- **tmux model:** Every terminal is a tmux session named `webterm-<id>`. Only that prefix is accepted by the agent. Browser connections, local windows, and manual SSH clients can attach to the same tmux session.
+- **tmux model:** ControlWeb-created terminals use `webterm-<id>` sessions, while the agent also discovers every tmux session owned by the current host user. Browser connections, local windows, and manual SSH clients can attach to the same tmux session.
 
 ## Terminal flow
 
@@ -40,6 +40,8 @@ For systemd user operation, graphical variables are not hardcoded into the unit.
 ## Session discovery
 
 The host agent queries the current user's tmux server for every session. ControlWeb-created sessions are marked `Managed`; sessions that already existed are marked `External` and use a stable derived API identifier. External sessions can be attached to or opened locally immediately, but must be explicitly imported before rename or termination. The browser polls the authoritative list periodically and refreshes it after authentication, websocket reconnect, and agent reconnect. Ordinary terminal-emulator processes outside tmux are not attachable because ControlWeb does not own their PTYs.
+
+A missing or unusable tmux executable is returned as a structured `tmux_unavailable` dependency error and is never presented as an empty session list.
 
 ## Deployment and rollback
 

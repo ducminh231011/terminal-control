@@ -2,7 +2,23 @@
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-export PATH="$PWD/.local/bin:$PATH"
+source .env
+export PATH="$PATH:$PWD/.local/bin"
+export WEBTERM_RUNTIME_DIR WEBTERM_STATE_DIR WEBTERM_PORT WEBTERM_BIND_HOST WEBTERM_AUTH_TOKEN
+tmux_bin="${WEBTERM_TMUX_BIN:-tmux}"
+if [[ "$tmux_bin" != /* ]]; then
+  resolved_tmux_bin="$(command -v "$tmux_bin" || true)"
+  tmux_bin="${resolved_tmux_bin:-$PWD/$tmux_bin}"
+fi
+failures=0
+check() {
+  if "$@"; then
+    echo "OK: $*"
+  else
+    echo "FAIL: $*" >&2
+    failures=$((failures + 1))
+  fi
+}
 printf 'user: %s\n' "$USER"
 printf 'shell: %s\n' "${SHELL:-unknown}"
 printf 'desktop: %s\n' "${XDG_CURRENT_DESKTOP:-unknown}"
@@ -11,9 +27,63 @@ printf 'wayland: %s\n' "${WAYLAND_DISPLAY:-missing}"
 printf 'runtime: %s\n' "${XDG_RUNTIME_DIR:-missing}"
 printf 'dbus: %s\n' "${DBUS_SESSION_BUS_ADDRESS:-missing}"
 printf 'terminal: %s\n' "${TERMINAL:-auto-detect}"
-printf 'tmux: '; command -v tmux || true
+printf 'tmux: %s\n' "$tmux_bin"
+check test -x "$tmux_bin"
+printf 'tmux version: '
+if "$tmux_bin" -V; then :; else failures=$((failures + 1)); fi
+service_tmux_bin="$(systemctl --user show controlweb-agent.service -p Environment --value 2>/dev/null | sed -n 's/.*WEBTERM_TMUX_BIN=\([^ ]*\).*/\1/p')"
+if [[ -n "$service_tmux_bin" ]]; then
+  check test "$service_tmux_bin" = "$tmux_bin"
+  check "$service_tmux_bin" -V
+else
+  echo "FAIL: controlweb-agent.service tmux environment is unavailable" >&2
+  failures=$((failures + 1))
+fi
+if [[ -S "$WEBTERM_RUNTIME_DIR/agent.sock" ]]; then
+  echo "OK: agent socket $WEBTERM_RUNTIME_DIR/agent.sock"
+else
+  echo "FAIL: agent socket $WEBTERM_RUNTIME_DIR/agent.sock" >&2
+  failures=$((failures + 1))
+fi
 printf 'docker: '; docker version --format '{{.Server.Version}}' 2>/dev/null || true
+if curl -fsS "http://${WEBTERM_BIND_HOST:-127.0.0.1}:${WEBTERM_PORT:-45217}/healthz" >/dev/null; then
+  echo "OK: ControlWeb web health"
+else
+  echo "FAIL: ControlWeb web health" >&2
+  failures=$((failures + 1))
+fi
+web_url="http://${WEBTERM_BIND_HOST:-127.0.0.1}:${WEBTERM_PORT:-45217}"
+auth_payload="$(node -e 'process.stdout.write(JSON.stringify({token: process.env.WEBTERM_AUTH_TOKEN}))')"
+auth_headers="$(curl -fsS -D - -o /dev/null -H 'Content-Type: application/json' --data "$auth_payload" "$web_url/api/auth" 2>/dev/null || true)"
+agent_cookie="$(printf '%s\n' "$auth_headers" | awk 'BEGIN { IGNORECASE=1 } /^Set-Cookie:/ { sub(/\r$/, "", $2); sub(/;.*/, "", $2); print $2; exit }')"
+if [[ -n "$agent_cookie" ]] && curl -fsS -H "Cookie: $agent_cookie" "$web_url/api/sessions" >/dev/null; then
+  echo "OK: Docker backend can reach host agent"
+else
+  echo "FAIL: Docker backend cannot reach host agent" >&2
+  failures=$((failures + 1))
+fi
+if node -e '
+const net = require("node:net");
+const socket = net.createConnection(process.env.WEBTERM_RUNTIME_DIR + "/agent.sock");
+let data = "";
+socket.setEncoding("utf8");
+socket.on("connect", () => socket.end("{\"type\":\"list\"}\n"));
+socket.on("data", chunk => data += chunk);
+socket.on("close", () => {
+  try {
+    const response = JSON.parse(data.trim());
+    if (!response.ok) process.exit(response.error_code === "tmux_unavailable" ? 2 : 1);
+  } catch { process.exit(1); }
+});
+socket.on("error", () => process.exit(1));
+'; then
+  echo "OK: host agent can invoke tmux"
+else
+  echo "FAIL: host agent cannot invoke tmux" >&2
+  failures=$((failures + 1))
+fi
 printf 'tailscale: '; tailscale version | head -1
 printf 'ports:\n'; ss -ltn 2>/dev/null | head -40
 printf 'serve:\n'; tailscale serve status
 printf 'user manager:\n'; systemctl --user is-system-running
+exit "$failures"

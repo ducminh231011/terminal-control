@@ -6,7 +6,19 @@ project_dir=$PWD
 cargo build --manifest-path agent/Cargo.toml --release
 install -Dm755 agent/target/release/controlweb-agent "$HOME/.local/bin/controlweb-agent"
 mkdir -p "$HOME/.config/systemd/user" "$project_dir/.runtime" "$project_dir/.local/state"
-sed -e "s#@PROJECT_DIR@#$project_dir#g" -e "s#@USER@#$USER#g" systemd/controlweb-agent.service.in > "$HOME/.config/systemd/user/controlweb-agent.service"
+tmux_bin="$(command -v tmux || true)"
+if [[ -z "$tmux_bin" && -x "$project_dir/.local/bin/tmux" ]]; then
+  tmux_bin="$project_dir/.local/bin/tmux"
+fi
+if [[ -z "$tmux_bin" || ! -x "$tmux_bin" ]]; then
+  echo "A real tmux executable is required. Install tmux or run make setup." >&2
+  exit 1
+fi
+if ! "$tmux_bin" -V >/dev/null 2>&1; then
+  echo "The selected tmux executable cannot run: $tmux_bin" >&2
+  exit 1
+fi
+sed -e "s#@PROJECT_DIR@#$project_dir#g" -e "s#@USER@#$USER#g" -e "s#@TMUX_BIN@#$tmux_bin#g" systemd/controlweb-agent.service.in > "$HOME/.config/systemd/user/controlweb-agent.service"
 systemctl --user daemon-reload
-echo "Installed the project-owned host agent and user unit."
+echo "Installed the project-owned host agent and user unit using $tmux_bin."
 echo "No service was enabled or started. Run make enable-agent during final activation."

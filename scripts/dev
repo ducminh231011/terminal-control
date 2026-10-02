@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source .env
-export PATH="$(pwd)/.local/bin:$PATH"
+export PATH="$PATH:$(pwd)/.local/bin"
 mkdir -m 700 -p "$WEBTERM_RUNTIME_DIR" "$WEBTERM_STATE_DIR"
 rm -f "$WEBTERM_RUNTIME_DIR/agent.sock"
 

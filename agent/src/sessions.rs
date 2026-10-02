@@ -8,6 +8,7 @@ use rand::distr::{Alphanumeric, SampleString};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::env;
+use std::fmt;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -17,6 +18,32 @@ use tokio::sync::mpsc;
 use tokio::task;
 
 const PREFIX: &str = "webterm-";
+
+#[derive(Debug)]
+pub struct TmuxUnavailable {
+    path: String,
+    reason: String,
+}
+
+impl fmt::Display for TmuxUnavailable {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "tmux is unavailable on the host (configured executable: {}; {})",
+            self.path, self.reason
+        )
+    }
+}
+
+impl std::error::Error for TmuxUnavailable {}
+
+pub fn error_code(error: &anyhow::Error) -> Option<&'static str> {
+    error
+        .chain()
+        .any(|cause| cause.is::<TmuxUnavailable>())
+        .then_some("tmux_unavailable")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionMetadata {
     pub id: String,
@@ -61,15 +88,16 @@ impl SessionManager {
     }
 
     pub async fn list(&self) -> Result<Vec<SessionMetadata>> {
+        self.ensure_tmux_available().await?;
         let output = self
             .run_tmux(&[
                 "list-sessions",
                 "-F",
                 "#{session_name}\t#{session_created}\t#{session_attached}\t#{session_path}",
             ])
-            .await;
+            .await?;
         let mut live = HashMap::new();
-        if let Ok(output) = output {
+        if output.status.success() {
             for line in String::from_utf8_lossy(&output.stdout).lines() {
                 let fields: Vec<&str> = line.splitn(4, '\t').collect();
                 if fields.len() != 4 || fields[0].is_empty() {
@@ -133,12 +161,11 @@ impl SessionManager {
                 metadata.cwd = fields[3].to_owned();
                 live.insert(id, metadata);
             }
-        } else if output
-            .as_ref()
-            .err()
-            .is_some_and(|error| !is_no_sessions(error))
-        {
-            return Err(output.expect_err("tmux output error"));
+        } else if !is_no_sessions(&output) {
+            bail!(
+                "tmux could not list sessions: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
         }
         {
             let mut stored = self.metadata.lock().expect("session metadata mutex");
@@ -156,6 +183,7 @@ impl SessionManager {
         name: Option<String>,
         cwd: Option<String>,
     ) -> Result<SessionMetadata> {
+        self.ensure_tmux_available().await?;
         let id = random_id();
         let tmux_session = format!("{PREFIX}{id}");
         let cwd = validated_cwd(cwd)?;
@@ -193,6 +221,7 @@ impl SessionManager {
     }
 
     pub async fn rename(&self, id: &str, name: String) -> Result<SessionMetadata> {
+        self.ensure_tmux_available().await?;
         let name = normalized_name(&name, id)?;
         let updated = {
             let mut metadata = self.metadata.lock().expect("session metadata mutex");
@@ -211,6 +240,7 @@ impl SessionManager {
     }
 
     pub async fn kill(&self, id: &str) -> Result<bool> {
+        self.ensure_tmux_available().await?;
         let session = self.session_for_id(id)?;
         if !session.managed {
             bail!("external session must be imported before it can be terminated");
@@ -236,6 +266,7 @@ impl SessionManager {
     }
 
     pub async fn import(&self, id: &str) -> Result<SessionMetadata> {
+        self.ensure_tmux_available().await?;
         let imported = {
             let mut metadata = self.metadata.lock().expect("session metadata mutex");
             let session = metadata
@@ -250,6 +281,7 @@ impl SessionManager {
     }
 
     pub async fn open_local(&self, id: &str) -> Result<SessionMetadata> {
+        self.ensure_tmux_available().await?;
         let session = self.session_for_id(id)?;
         let environment = graphical_environment();
         let compositor = CompositorAdapter::detect(&environment);
@@ -282,6 +314,7 @@ impl SessionManager {
         R: AsyncBufRead + Unpin,
         W: AsyncWrite + Unpin,
     {
+        self.ensure_tmux_available().await?;
         let session = self.session_for_id(id)?;
         let pty_system = native_pty_system();
         let pair = pty_system.openpty(PtySize {
@@ -362,13 +395,34 @@ impl SessionManager {
             .map(|value| (*value).to_owned())
             .collect::<Vec<_>>();
         task::spawn_blocking(move || {
-            std::process::Command::new(tmux_bin)
+            let output = std::process::Command::new(&tmux_bin)
                 .args(args)
                 .stdin(Stdio::null())
                 .output()
-                .context("run tmux")
+                .map_err(|error| {
+                    if error.kind() == std::io::ErrorKind::NotFound {
+                        anyhow::Error::new(TmuxUnavailable {
+                            path: tmux_bin.clone(),
+                            reason: "executable was not found".to_owned(),
+                        })
+                    } else {
+                        anyhow::Error::new(error).context("run tmux")
+                    }
+                })?;
+            Ok(output)
         })
         .await?
+    }
+
+    async fn ensure_tmux_available(&self) -> Result<()> {
+        let output = self.run_tmux(&["-V"]).await?;
+        if output.status.success() {
+            return Ok(());
+        }
+        Err(anyhow::Error::new(TmuxUnavailable {
+            path: self.tmux_bin.clone(),
+            reason: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        }))
     }
 
     async fn save_metadata(&self) -> Result<()> {
@@ -507,8 +561,9 @@ fn timestamp_to_rfc3339(value: &str) -> String {
         .unwrap_or_else(|| Utc::now().to_rfc3339())
 }
 
-fn is_no_sessions(error: &anyhow::Error) -> bool {
-    error.to_string().contains("No such file") || error.to_string().contains("no server running")
+fn is_no_sessions(output: &std::process::Output) -> bool {
+    let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+    stderr.contains("no server running")
 }
 
 fn graphical_environment() -> HashMap<String, String> {

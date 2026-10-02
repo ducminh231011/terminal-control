@@ -16,18 +16,22 @@ type AgentResponse<T> = {
   ok: boolean;
   result?: T;
   error?: string;
+  error_code?: string;
 };
 
 type AgentOutput =
   | { type: "attached"; session: Session }
   | { type: "data"; data: string }
   | { type: "exited" }
-  | { type: "error"; message: string };
+  | { type: "error"; message: string; code?: string };
 
 export class AgentError extends Error {
-  constructor(message: string) {
+  readonly code?: string;
+
+  constructor(message: string, code?: string) {
     super(message);
     this.name = "AgentError";
+    this.code = code;
   }
 }
 
@@ -84,7 +88,7 @@ export class AgentClient {
         if (!line) continue;
         try {
           const frame = JSON.parse(line) as AgentOutput | AgentResponse<unknown>;
-          if ("ok" in frame && !frame.ok) onFrame({ type: "error", message: frame.error ?? "Host agent request failed" });
+          if ("ok" in frame && !frame.ok) onFrame({ type: "error", message: frame.error ?? "Host agent request failed", code: frame.error_code });
           else onFrame(frame as AgentOutput);
         } catch {
           onFrame({ type: "error", message: "Invalid frame from host agent" });
@@ -136,7 +140,7 @@ export class AgentClient {
             resolve(response.result);
           } else {
             settled = true;
-            reject(new AgentError(response.error ?? "Host agent request failed"));
+            reject(new AgentError(response.error ?? "Host agent request failed", response.error_code));
           }
         } catch (error) {
           reject(error);

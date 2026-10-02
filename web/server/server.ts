@@ -94,8 +94,13 @@ function requireAuth(request: Request, response: Response, next: NextFunction): 
 
 function sendError(response: Response, error: unknown): void {
   const message = error instanceof Error ? error.message : "Request failed";
-  const status = error instanceof AgentError && /unknown session|invalid|working directory|name must|external session/i.test(message) ? 400 : 502;
-  response.status(status).json({ error: message });
+  const code = error instanceof AgentError ? error.code : undefined;
+  const status = code === "tmux_unavailable"
+    ? 503
+    : error instanceof AgentError && /unknown session|invalid|working directory|name must|external session/i.test(message)
+      ? 400
+      : 502;
+  response.status(status).json({ error: message, ...(code ? { code } : {}) });
 }
 
 app.get("/healthz", (_request, response) => response.json({ ok: true }));

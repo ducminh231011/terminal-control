@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source .env
-export PATH="$(pwd)/.local/bin:$PATH"
+export PATH="$PATH:$(pwd)/.local/bin"
 mkdir -m 700 -p "$WEBTERM_RUNTIME_DIR"
 docker compose --project-name controlweb --env-file .env up -d web
 if systemctl --user cat controlweb-agent.service >/dev/null 2>&1; then
