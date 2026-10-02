@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+source .env
+export WEBTERM_AUTH_TOKEN
+
+tmux_bin="${WEBTERM_TMUX_BIN:-$(./scripts/resolve-tmux)}"
+"$tmux_bin" -V
+
+node <<'NODE'
+const fs = require("node:fs");
+const http = require("node:http");
+const WebSocket = require("./web/node_modules/ws");
+
+const env = Object.fromEntries(
+  fs.readFileSync(".env", "utf8")
+    .split(/\r?\n/)
+    .filter((line) => line && !line.startsWith("#"))
+    .map((line) => {
+      const index = line.indexOf("=");
+      return [line.slice(0, index), line.slice(index + 1)];
+    }),
+);
+const baseUrl = new URL(process.env.CONTROLWEB_TEST_BASE_URL ?? "http://127.0.0.1:45217");
+
+function request(path, options = {}) {
+  return new Promise((resolve, reject) => {
+    const request = http.request({
+      hostname: baseUrl.hostname,
+      port: baseUrl.port,
+      path,
+      method: options.method ?? "GET",
+      headers: options.headers,
+    }, (response) => {
+      let body = "";
+      response.setEncoding("utf8");
+      response.on("data", (chunk) => { body += chunk; });
+      response.on("end", () => resolve({ status: response.statusCode, headers: response.headers, body }));
+    });
+    request.on("error", reject);
+    if (options.body) request.write(options.body);
+    request.end();
+  });
+}
+
+function attach(sessionId, cookie, marker) {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(`${baseUrl.protocol === "https:" ? "wss" : "ws"}://${baseUrl.host}/ws/sessions/${sessionId}`, {
+      headers: { Cookie: cookie, Origin: baseUrl.origin },
+    });
+    let output = "";
+    let detached = false;
+    const timeout = setTimeout(() => {
+      socket.terminate();
+      reject(new Error("PTY attach timed out"));
+    }, 8000);
+    const finish = (error) => {
+      clearTimeout(timeout);
+      if (error) reject(error);
+      else resolve();
+    };
+    socket.on("open", () => socket.send(JSON.stringify({ type: "open", cols: 100, rows: 30 })));
+    socket.on("message", (raw) => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.type === "error") {
+        finish(new Error(frame.message ?? "PTY attach failed"));
+        socket.terminate();
+        return;
+      }
+      if (frame.type === "attached") {
+        socket.send(JSON.stringify({ type: "resize", cols: 120, rows: 40 }));
+        socket.send(JSON.stringify({ type: "input", data: Buffer.from(`echo ${marker}\n`).toString("base64") }));
+        return;
+      }
+      if (frame.type !== "data") return;
+      const data = Buffer.from(frame.data, "base64").toString();
+      output += data;
+      if (output.includes("not a terminal")) {
+        finish(new Error("tmux reported: open terminal failed: not a terminal"));
+        socket.terminate();
+        return;
+      }
+      if (output.includes(marker) && !detached) {
+        detached = true;
+        socket.send(JSON.stringify({ type: "detach" }));
+        setTimeout(() => {
+          socket.close();
+          finish();
+        }, 100);
+      }
+    });
+    socket.on("error", finish);
+  });
+}
+
+(async () => {
+  const authBody = JSON.stringify({ token: env.WEBTERM_AUTH_TOKEN });
+  const login = await request("/api/auth", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(authBody) },
+    body: authBody,
+  });
+  if (login.status !== 200) throw new Error(`authentication failed (${login.status})`);
+  const cookie = login.headers["set-cookie"][0].split(";")[0];
+  const createBody = JSON.stringify({ name: `controlweb-pty-test-${process.pid}` });
+  const created = await request("/api/sessions", {
+    method: "POST",
+    headers: { Cookie: cookie, "Content-Type": "application/json", "Content-Length": Buffer.byteLength(createBody) },
+    body: createBody,
+  });
+  if (created.status !== 201) throw new Error(`session creation failed (${created.status})`);
+  const session = JSON.parse(created.body);
+  try {
+    await attach(session.id, cookie, "CONTROLWEB_REAL_PTY_OK");
+    await attach(session.id, cookie, "CONTROLWEB_REAL_PTY_REATTACH_OK");
+    console.log("managed PTY attach/input/resize/detach/reattach: OK");
+  } finally {
+    await request(`/api/sessions/${session.id}`, { method: "DELETE", headers: { Cookie: cookie } });
+  }
+})().catch((error) => {
+  console.error(error.message);
+  process.exit(1);
+});
+NODE

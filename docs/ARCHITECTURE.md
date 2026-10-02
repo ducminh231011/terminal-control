@@ -9,6 +9,7 @@ Controlweb is a self-hosted browser terminal workspace split across a native hos
 - **Host agent:** A Rust process running as the normal desktop user. It owns tmux lifecycle, attaches tmux clients through real PTYs, resizes PTYs, stores application metadata, and launches a local terminal emulator.
 - **Unix socket:** A project-owned runtime directory with restrictive permissions is mounted into Docker. The web service resolves the socket path on each connection, so an agent restart that replaces `agent.sock` is visible without recreating the container. Docker receives no broad host filesystem, Docker socket, host PID namespace, or privileged capabilities.
 - **tmux model:** ControlWeb-created terminals use `webterm-<id>` sessions, while the agent also discovers every tmux session owned by the current host user. Browser connections, local windows, and manual SSH clients can attach to the same tmux session.
+- **tmux executable:** The installer uses the executable backing an already-running user tmux server when one exists. This prevents an incompatible client/server pair, such as a system tmux client talking to a project-local tmux server, from producing `open terminal failed: not a terminal`.
 
 ## Terminal flow
 
@@ -42,6 +43,8 @@ For systemd user operation, graphical variables are not hardcoded into the unit.
 The host agent queries the current user's tmux server for every session. ControlWeb-created sessions are marked `Managed`; sessions that already existed are marked `External` and use a stable derived API identifier. External sessions can be attached to or opened locally immediately, but must be explicitly imported before rename or termination. The browser polls the authoritative list periodically and refreshes it after authentication, websocket reconnect, and agent reconnect. Ordinary terminal-emulator processes outside tmux are not attachable because ControlWeb does not own their PTYs.
 
 A missing or unusable tmux executable is returned as a structured `tmux_unavailable` dependency error and is never presented as an empty session list.
+
+Run `make test-pty` against the deployed local stack to exercise the actual Docker WebSocket, agent Unix socket, PTY, tmux attach, resize, input, detach, and reattach path.
 
 ## Deployment and rollback
 

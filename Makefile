@@ -3,7 +3,7 @@ SHELL := /bin/bash
 PROJECT_DIR := $(abspath .)
 COMPOSE := docker compose --project-name controlweb --env-file .env
 
-.PHONY: setup build test dev start stop restart status logs doctor install-agent enable-agent uninstall-agent enable-remote disable-remote fmt check
+.PHONY: setup build test test-pty dev start stop restart status logs doctor install-agent enable-agent uninstall-agent enable-remote disable-remote fmt check
 
 setup:
 	./scripts/setup
@@ -17,6 +17,9 @@ test:
 	cargo test --manifest-path agent/Cargo.toml
 	npm --prefix web run typecheck
 	npm --prefix web run build
+
+test-pty:
+	./scripts/test-pty
 
 fmt:
 	cargo fmt --manifest-path agent/Cargo.toml -- --check

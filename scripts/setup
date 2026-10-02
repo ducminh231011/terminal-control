@@ -6,12 +6,12 @@ project_dir=$PWD
 mkdir -m 700 -p .runtime .local/state
 export PATH="$PATH:$project_dir/.local/bin"
 
-tmux_bin="$(command -v tmux || true)"
+tmux_bin="$(./scripts/resolve-tmux || true)"
 if [[ -z "$tmux_bin" && ! -x "$project_dir/.local/bin/tmux" ]]; then
   ./scripts/bootstrap-tmux
 fi
 if [[ -z "$tmux_bin" ]]; then
-  tmux_bin="$project_dir/.local/bin/tmux"
+  tmux_bin="$(./scripts/resolve-tmux)"
 fi
 if ! "$tmux_bin" -V >/dev/null 2>&1; then
   echo "The selected tmux executable cannot run: $tmux_bin" >&2

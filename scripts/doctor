@@ -5,7 +5,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source .env
 export PATH="$PATH:$PWD/.local/bin"
 export WEBTERM_RUNTIME_DIR WEBTERM_STATE_DIR WEBTERM_PORT WEBTERM_BIND_HOST WEBTERM_AUTH_TOKEN
-tmux_bin="${WEBTERM_TMUX_BIN:-tmux}"
+tmux_bin="${WEBTERM_TMUX_BIN:-$(./scripts/resolve-tmux 2>/dev/null || true)}"
 if [[ "$tmux_bin" != /* ]]; then
   resolved_tmux_bin="$(command -v "$tmux_bin" || true)"
   tmux_bin="${resolved_tmux_bin:-$PWD/$tmux_bin}"
@@ -38,6 +38,10 @@ if [[ -n "$service_tmux_bin" ]]; then
 else
   echo "FAIL: controlweb-agent.service tmux environment is unavailable" >&2
   failures=$((failures + 1))
+fi
+running_tmux_bin="$(./scripts/resolve-tmux 2>/dev/null || true)"
+if [[ -n "$running_tmux_bin" ]]; then
+  check test "$running_tmux_bin" = "$service_tmux_bin"
 fi
 if [[ -S "$WEBTERM_RUNTIME_DIR/agent.sock" ]]; then
   echo "OK: agent socket $WEBTERM_RUNTIME_DIR/agent.sock"

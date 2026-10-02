@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+project_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+server_pid="$(ps -eo pid=,user=,comm= | awk -v user="$USER" '$2 == user && $3 == "tmux:" && $4 == "server" { print $1; exit }')"
+if [[ -n "$server_pid" ]]; then
+  server_binary="$(readlink -f "/proc/$server_pid/exe" 2>/dev/null || true)"
+  if [[ -x "$server_binary" ]]; then
+    printf '%s\n' "$server_binary"
+    exit 0
+  fi
+fi
+
+if system_binary="$(command -v tmux 2>/dev/null)" && [[ -x "$system_binary" ]]; then
+  printf '%s\n' "$system_binary"
+  exit 0
+fi
+
+if [[ -x "$project_dir/.local/bin/tmux" ]]; then
+  printf '%s\n' "$project_dir/.local/bin/tmux"
+  exit 0
+fi
+
+exit 1
