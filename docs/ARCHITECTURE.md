@@ -13,6 +13,7 @@ Controlweb is a self-hosted browser terminal workspace split across a native hos
 - **tmux executable:** The installer uses the executable backing an already-running user tmux server when one exists. This prevents an incompatible client/server pair, such as a system tmux client talking to a project-local tmux server, from producing `open terminal failed: not a terminal`.
 - **Local terminal migration:** Existing non-tmux terminals are inventoried as `Local only`. Reopening one creates a new managed session with its cwd and shell where available; it never hijacks or terminates the original process tree.
 - **Terminal launcher:** `controlweb-terminal` creates and opens a new managed tmux session from the caller's validated cwd. The Niri `Mod+Return` binding uses this launcher, while Kitty remains the actual emulator.
+- **Scrollback:** Managed sessions use session-scoped tmux mouse support and a bounded `history-limit` so wheel input can enter tmux copy mode without changing the user's global tmux configuration. xterm.js keeps a matching bounded client scrollback for ordinary output and external sessions; its wheel handler and mobile touch gesture scroll that buffer when no application mouse-reporting mode is active.
 
 ## Terminal flow
 
@@ -22,6 +23,8 @@ Controlweb is a self-hosted browser terminal workspace split across a native hos
 4. PTY output is base64 encoded as agent frames and forwarded to xterm.js over WebSocket.
 5. Browser input and resize frames travel in the reverse direction.
 6. Closing a browser WebSocket closes only that tmux client; tmux keeps the shell and child processes alive.
+
+Scrolling has two deliberate paths. For managed sessions, tmux receives mouse-reporting wheel events and its built-in `WheelUpPane`/`WheelDownPane` bindings enter or navigate copy mode against the session history. When no application mouse-reporting mode is active, xterm.js handles wheel and touch gestures locally with its bounded scrollback. This preserves btop, vim, and other mouse-aware applications while making ordinary shell output scrollable on desktop and phone. New output follows the live bottom only when the client is already there; a client that is reading history stays in place and can use `Jump to latest` to return.
 
 ControlWeb-created sessions use the dedicated `controlweb` tmux socket so a stale tmux server started under an older service environment cannot impose `NoNewPrivs` on newly-created shells. Existing default-socket sessions remain discoverable and attachable without being migrated or destroyed. A shell that was already created while the old service had `NoNewPrivileges` enabled retains that irreversible kernel attribute; the agent does not destroy it, so a newly created session is required for normal `sudo` semantics in that legacy shell.
 

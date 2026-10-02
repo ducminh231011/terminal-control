@@ -20,6 +20,7 @@ use tokio::sync::mpsc;
 use tokio::task;
 
 const PREFIX: &str = "webterm-";
+const CONTROLWEB_HISTORY_LIMIT: &str = "10000";
 
 #[derive(Debug)]
 pub struct TmuxUnavailable {
@@ -289,6 +290,7 @@ impl SessionManager {
                 String::from_utf8_lossy(&output.stderr).trim()
             );
         }
+        configure_managed_session(&self.tmux_bin, Some(&self.control_socket), &tmux_session);
         let display_name = self.next_session_name(name.as_deref(), &id).await?;
         let metadata = SessionMetadata {
             id: id.clone(),
@@ -370,6 +372,11 @@ impl SessionManager {
             session.managed = true;
             session.clone()
         };
+        configure_managed_session(
+            &self.tmux_bin,
+            imported.tmux_socket.as_deref(),
+            &imported.tmux_session,
+        );
         self.save_metadata().await?;
         Ok(imported)
     }
@@ -429,6 +436,11 @@ impl SessionManager {
         let client_pid = child.process_id();
         drop(pair.slave);
         if session.managed {
+            configure_managed_session(
+                &self.tmux_bin,
+                session.tmux_socket.as_deref(),
+                &session.tmux_session,
+            );
             set_latest_window_size(
                 &self.tmux_bin,
                 session.tmux_socket.as_deref(),
@@ -653,6 +665,26 @@ fn set_latest_window_size(tmux_bin: &str, socket: Option<&str>, session: &str) {
     add_socket_arg(&mut command, socket);
     let _ = command
         .args(["set-option", "-t", session, "window-size", "latest"])
+        .status();
+}
+
+fn configure_managed_session(tmux_bin: &str, socket: Option<&str>, session: &str) {
+    let mut history = std::process::Command::new(tmux_bin);
+    add_socket_arg(&mut history, socket);
+    let _ = history
+        .args([
+            "set-option",
+            "-t",
+            session,
+            "history-limit",
+            CONTROLWEB_HISTORY_LIMIT,
+        ])
+        .status();
+
+    let mut mouse = std::process::Command::new(tmux_bin);
+    add_socket_arg(&mut mouse, socket);
+    let _ = mouse
+        .args(["set-option", "-t", session, "mouse", "on"])
         .status();
 }
 

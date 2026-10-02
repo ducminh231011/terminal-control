@@ -261,6 +261,7 @@ function TerminalView({ session, onError, onConnected }: { session: Session; onE
   const fitRef = useRef<FitAddon | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
   const [connected, setConnected] = useState(false);
+  const [atLatest, setAtLatest] = useState(true);
 
   const send = useCallback((message: object) => {
     if (socketRef.current?.readyState === WebSocket.OPEN) socketRef.current.send(JSON.stringify(message));
@@ -268,7 +269,7 @@ function TerminalView({ session, onError, onConnected }: { session: Session; onE
 
   useEffect(() => {
     if (!containerRef.current) return;
-    const terminal = new Terminal({ cursorBlink: true, convertEol: false, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 14, scrollback: 5000, theme: { background: "#0b1016", foreground: "#d9e2ef", cursor: "#63d7ff" } });
+    const terminal = new Terminal({ cursorBlink: true, convertEol: false, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 14, scrollback: 10000, scrollSensitivity: 1, theme: { background: "#0b1016", foreground: "#d9e2ef", cursor: "#63d7ff" } });
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(containerRef.current);
@@ -281,6 +282,23 @@ function TerminalView({ session, onError, onConnected }: { session: Session; onE
     let pendingActive = false;
     let opened = false;
     let lastSentSize = "";
+    let followOutput = true;
+    let writingOutput = false;
+    let touchY: number | undefined;
+    let touchRemainder = 0;
+
+    const isAtLatest = () => {
+      const buffer = terminal.buffer.active;
+      return buffer.viewportY >= buffer.baseY;
+    };
+
+    const syncScrollState = () => {
+      const latest = isAtLatest();
+      setAtLatest(latest);
+      if (!writingOutput) followOutput = latest;
+    };
+
+    const canUseLocalScrollback = () => terminal.modes.mouseTrackingMode === "none" && terminal.buffer.active.type === "normal";
 
     const currentSize = () => {
       const container = containerRef.current;
@@ -331,11 +349,38 @@ function TerminalView({ session, onError, onConnected }: { session: Session; onE
       const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${appBase}/ws/sessions/${session.id}`);
       socketRef.current = socket;
       socket.addEventListener("open", () => { setConnected(true); onConnected(); terminal.focus(); scheduleResize(true); });
-      socket.addEventListener("message", (event) => { const frame = JSON.parse(event.data) as { type: string; data?: string; message?: string; code?: string }; if (frame.type === "data" && frame.data) terminal.write(decode(frame.data)); if (frame.type === "error") onError(frame.message ?? (frame.code === "tmux_unavailable" ? "tmux is unavailable on the host" : "Terminal connection error")); });
+      socket.addEventListener("message", (event) => {
+        const frame = JSON.parse(event.data) as { type: string; data?: string; message?: string; code?: string };
+        if (frame.type === "attached") {
+          followOutput = true;
+          terminal.scrollToBottom();
+          syncScrollState();
+        }
+        if (frame.type === "data" && frame.data) {
+          const shouldFollow = followOutput;
+          writingOutput = true;
+          terminal.write(decode(frame.data), () => {
+            writingOutput = false;
+            if (shouldFollow && followOutput) terminal.scrollToBottom();
+            syncScrollState();
+          });
+        }
+        if (frame.type === "error") onError(frame.message ?? (frame.code === "tmux_unavailable" ? "tmux is unavailable on the host" : "Terminal connection error"));
+      });
       socket.addEventListener("close", () => { opened = false; lastSentSize = ""; setConnected(false); if (!disposed) retryTimer = window.setTimeout(connect, 1500); });
     };
     connect();
     const dataDisposable = terminal.onData((data) => send({ type: "input", data: encode(data) }));
+    const scrollDisposable = terminal.onScroll(syncScrollState);
+    terminal.attachCustomWheelEventHandler((event) => {
+      if (!canUseLocalScrollback()) return true;
+      const unit = event.deltaMode === 1 ? 1 : event.deltaMode === 2 ? terminal.rows : 16;
+      const amount = Math.max(1, Math.round(Math.abs(event.deltaY) / unit)) * Math.sign(event.deltaY);
+      if (amount === 0) return false;
+      terminal.scrollLines(amount);
+      event.preventDefault();
+      return false;
+    });
     const observer = new ResizeObserver(() => scheduleResize(true));
     observer.observe(containerRef.current);
     const onViewportResize = () => scheduleResize(true);
@@ -343,6 +388,34 @@ function TerminalView({ session, onError, onConnected }: { session: Session; onE
     const onWindowFocus = () => scheduleResize(true);
     const onPointerDown = () => scheduleResize(true);
     const onFocusIn = () => scheduleResize(true);
+    const onTouchStart = (event: TouchEvent) => {
+      if (event.touches.length !== 1) {
+        touchY = undefined;
+        touchRemainder = 0;
+        return;
+      }
+      touchY = event.touches[0].clientY;
+      touchRemainder = 0;
+      terminal.focus();
+    };
+    const onTouchMove = (event: TouchEvent) => {
+      if (touchY === undefined || event.touches.length !== 1 || !canUseLocalScrollback()) return;
+      const currentY = event.touches[0].clientY;
+      const delta = currentY - touchY;
+      touchY = currentY;
+      touchRemainder += delta;
+      const lineHeight = 16;
+      const lines = Math.trunc(touchRemainder / lineHeight);
+      if (lines === 0) return;
+      touchRemainder -= lines * lineHeight;
+      event.preventDefault();
+      terminal.scrollLines(lines);
+    };
+    const onTouchEnd = () => {
+      touchY = undefined;
+      touchRemainder = 0;
+    };
+    const touchOptions: AddEventListenerOptions = { passive: false };
     window.visualViewport?.addEventListener("resize", onViewportResize);
     window.addEventListener("resize", onViewportResize);
     window.addEventListener("orientationchange", onViewportResize);
@@ -350,6 +423,10 @@ function TerminalView({ session, onError, onConnected }: { session: Session; onE
     document.addEventListener("visibilitychange", onVisibilityChange);
     containerRef.current.addEventListener("pointerdown", onPointerDown);
     containerRef.current.addEventListener("focusin", onFocusIn);
+    containerRef.current.addEventListener("touchstart", onTouchStart, touchOptions);
+    containerRef.current.addEventListener("touchmove", onTouchMove, touchOptions);
+    containerRef.current.addEventListener("touchend", onTouchEnd, touchOptions);
+    containerRef.current.addEventListener("touchcancel", onTouchEnd, touchOptions);
     scheduleResize(true);
     document.fonts?.ready.then(() => scheduleResize(true));
     return () => {
@@ -365,7 +442,12 @@ function TerminalView({ session, onError, onConnected }: { session: Session; onE
       document.removeEventListener("visibilitychange", onVisibilityChange);
       containerRef.current?.removeEventListener("pointerdown", onPointerDown);
       containerRef.current?.removeEventListener("focusin", onFocusIn);
+      containerRef.current?.removeEventListener("touchstart", onTouchStart, touchOptions);
+      containerRef.current?.removeEventListener("touchmove", onTouchMove, touchOptions);
+      containerRef.current?.removeEventListener("touchend", onTouchEnd, touchOptions);
+      containerRef.current?.removeEventListener("touchcancel", onTouchEnd, touchOptions);
       dataDisposable.dispose();
+      scrollDisposable.dispose();
       socketRef.current?.close();
       terminal.dispose();
       terminalRef.current = null;
@@ -373,7 +455,9 @@ function TerminalView({ session, onError, onConnected }: { session: Session; onE
     };
   }, [onConnected, onError, send, session.id]);
 
-  const control = (label: string, value: string) => <button onClick={() => { send({ type: "input", data: encode(value) }); terminalRef.current?.focus(); }}>{label}</button>;
+  const control = (label: string, value: string) => <button type="button" onClick={() => { send({ type: "input", data: encode(value) }); terminalRef.current?.focus(); }}>{label}</button>;
+  const scrollPage = (pages: number) => { terminalRef.current?.scrollPages(pages); terminalRef.current?.focus(); };
+  const jumpToLatest = () => { terminalRef.current?.scrollToBottom(); terminalRef.current?.focus(); };
   const paste = async () => { try { const text = await navigator.clipboard.readText(); send({ type: "input", data: encode(text) }); terminalRef.current?.focus(); } catch { onError("Clipboard permission was denied"); } };
-  return <div className="terminal-pane"><div className="terminal-status"><span className={`status-dot ${connected ? "online" : "offline"}`} />{connected ? "Connected" : "Connecting…"}</div><div className="terminal-container" ref={containerRef} /><div className="terminal-toolbar">{control("Esc", "\x1b")}{control("Ctrl", "\x03")}{control("Alt", "\x1b")}{control("Tab", "\t")}{control("↑", "\x1b[A")}{control("↓", "\x1b[B")}{control("←", "\x1b[D")}{control("→", "\x1b[C")}{control("Home", "\x1b[H")}{control("End", "\x1b[F")}{control("PgUp", "\x1b[5~")}{control("PgDn", "\x1b[6~")}</div><div className="terminal-toolbar secondary">{control("Ctrl+C", "\x03")}{control("Ctrl+D", "\x04")}{control("Ctrl+L", "\x0c")}{control("Ctrl+Z", "\x1a")}<button onClick={() => void paste()}>Paste clipboard</button></div></div>;
+  return <div className="terminal-pane"><div className="terminal-status"><span className={`status-dot ${connected ? "online" : "offline"}`} />{connected ? "Connected" : "Connecting…"}{!atLatest && <button type="button" className="latest-button" onClick={jumpToLatest}>Jump to latest</button>}</div><div className="terminal-container" ref={containerRef} /><div className="terminal-toolbar">{control("Esc", "\x1b")}{control("Ctrl", "\x03")}{control("Alt", "\x1b")}{control("Tab", "\t")}{control("↑", "\x1b[A")}{control("↓", "\x1b[B")}{control("←", "\x1b[D")}{control("→", "\x1b[C")}{control("Home", "\x1b[H")}{control("End", "\x1b[F")}{control("PgUp", "\x1b[5~")}{control("PgDn", "\x1b[6~")}</div><div className="terminal-toolbar secondary">{control("Ctrl+C", "\x03")}{control("Ctrl+D", "\x04")}{control("Ctrl+L", "\x0c")}{control("Ctrl+Z", "\x1a")}<button type="button" onClick={() => scrollPage(-1)}>Scroll up</button><button type="button" onClick={() => scrollPage(1)}>Scroll down</button><button type="button" onClick={jumpToLatest}>Latest</button><button type="button" onClick={() => void paste()}>Paste clipboard</button></div></div>;
 }
