@@ -1,0 +1,8 @@
+.env
+.runtime/
+.local/
+node_modules/
+web/dist/
+agent/target/
+*.log
+

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+source .env
+mkdir -p .local/state
+tailscale serve status --json > .local/state/tailscale-serve-before.json
+if ! node -e '
+const fs = require("node:fs");
+const config = JSON.parse(fs.readFileSync(".local/state/tailscale-serve-before.json", "utf8"));
+const paths = Object.values(config.Web ?? {}).flatMap((service) => Object.keys(service.Handlers ?? {}));
+if (paths.some((path) => path === "/terminal" || path === "/terminal/")) process.exit(1);
+'; then
+  echo "A /terminal route already exists; refusing to overwrite it." >&2
+  exit 1
+fi
+echo "Adding only /terminal/ through the installed Tailscale Serve CLI. Existing routes are not reset."
+if ! tailscale serve --https=443 --set-path=/terminal "http://127.0.0.1:${WEBTERM_PORT}"; then
+  echo "FINAL_ACTIVATION_PENDING_TAILSCALE" >&2
+  echo "Run: sudo tailscale serve --https=443 --set-path=/terminal http://127.0.0.1:${WEBTERM_PORT}" >&2
+  exit 2
+fi
+tailscale serve status

@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+source .env
+export PATH="$(pwd)/.local/bin:$PATH"
+if systemctl --user cat controlweb-agent.service >/dev/null 2>&1; then
+  systemctl --user start controlweb-agent.service
+else
+  echo "Host agent is not installed. Run make install-agent and then make enable-agent." >&2
+  exit 1
+fi
+for _ in {1..50}; do [[ -S "$WEBTERM_RUNTIME_DIR/agent.sock" ]] && break; sleep 0.1; done
+[[ -S "$WEBTERM_RUNTIME_DIR/agent.sock" ]] || { echo "Host agent socket did not appear." >&2; exit 1; }
+docker compose --project-name controlweb --env-file .env up -d --force-recreate web
+echo "Local URL: http://${WEBTERM_BIND_HOST}:${WEBTERM_PORT}"

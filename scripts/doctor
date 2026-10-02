@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+export PATH="$PWD/.local/bin:$PATH"
+printf 'user: %s\n' "$USER"
+printf 'shell: %s\n' "${SHELL:-unknown}"
+printf 'desktop: %s\n' "${XDG_CURRENT_DESKTOP:-unknown}"
+printf 'session: %s\n' "${XDG_SESSION_TYPE:-unknown}"
+printf 'wayland: %s\n' "${WAYLAND_DISPLAY:-missing}"
+printf 'runtime: %s\n' "${XDG_RUNTIME_DIR:-missing}"
+printf 'dbus: %s\n' "${DBUS_SESSION_BUS_ADDRESS:-missing}"
+printf 'terminal: %s\n' "${TERMINAL:-auto-detect}"
+printf 'tmux: '; command -v tmux || true
+printf 'docker: '; docker version --format '{{.Server.Version}}' 2>/dev/null || true
+printf 'tailscale: '; tailscale version | head -1
+printf 'ports:\n'; ss -ltn 2>/dev/null | head -40
+printf 'serve:\n'; tailscale serve status
+printf 'user manager:\n'; systemctl --user is-system-running

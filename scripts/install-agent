@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+project_dir=$PWD
+cargo build --manifest-path agent/Cargo.toml --release
+install -Dm755 agent/target/release/controlweb-agent "$HOME/.local/bin/controlweb-agent"
+mkdir -p "$HOME/.config/systemd/user" "$project_dir/.runtime" "$project_dir/.local/state"
+sed -e "s#@PROJECT_DIR@#$project_dir#g" -e "s#@USER@#$USER#g" systemd/controlweb-agent.service.in > "$HOME/.config/systemd/user/controlweb-agent.service"
+systemctl --user daemon-reload
+echo "Installed the project-owned host agent and user unit."
+echo "No service was enabled or started. Run make enable-agent during final activation."

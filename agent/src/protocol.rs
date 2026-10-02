@@ -1,0 +1,72 @@
+use crate::sessions::SessionMetadata;
+use serde::{Deserialize, Serialize};
+
+pub const MAX_AGENT_FRAME_BYTES: usize = 128 * 1024;
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Request {
+    List,
+    Create {
+        name: Option<String>,
+        cwd: Option<String>,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    Kill {
+        id: String,
+    },
+    OpenLocal {
+        id: String,
+    },
+    Attach {
+        id: String,
+        cols: u16,
+        rows: u16,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AttachInput {
+    Input { data: String },
+    Resize { cols: u16, rows: u16 },
+    Detach,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AttachOutput {
+    Attached { session: SessionMetadata },
+    Data { data: String },
+    Exited,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Response {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+impl Response {
+    pub fn ok<T: Serialize>(value: T) -> Self {
+        Self {
+            ok: true,
+            result: Some(serde_json::to_value(value).expect("serializable agent response")),
+            error: None,
+        }
+    }
+
+    pub fn error(message: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            result: None,
+            error: Some(message.into()),
+        }
+    }
+}

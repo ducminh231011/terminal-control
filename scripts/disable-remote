@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+source .env
+if [[ ! -f .local/state/tailscale-serve-before.json ]]; then
+  echo "No Controlweb Serve baseline is recorded; refusing to mutate Tailscale." >&2
+  exit 1
+fi
+if node -e '
+const fs = require("node:fs");
+const config = JSON.parse(fs.readFileSync(".local/state/tailscale-serve-before.json", "utf8"));
+const paths = Object.values(config.Web ?? {}).flatMap((service) => Object.keys(service.Handlers ?? {}));
+if (paths.some((path) => path === "/terminal" || path === "/terminal/")) process.exit(1);
+'; then
+  :
+else
+  echo "The baseline already contained /terminal; refusing to remove an existing route." >&2
+  exit 1
+fi
+echo "Removing only the /terminal/ handler through the installed Tailscale Serve CLI."
+tailscale serve --https=443 --set-path=/terminal off
+tailscale serve status

@@ -1,0 +1,30 @@
+name: controlweb
+
+services:
+  web:
+    build:
+      context: ./web
+    user: "${WEBTERM_CONTAINER_UID:-1000}:${WEBTERM_CONTAINER_GID:-1000}"
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      WEBTERM_AUTH_TOKEN: ${WEBTERM_AUTH_TOKEN}
+      WEBTERM_ALLOWED_ORIGINS: ${WEBTERM_ALLOWED_ORIGINS}
+      WEBTERM_PUBLIC_ORIGIN: ${WEBTERM_PUBLIC_ORIGIN}
+      AGENT_SOCKET_PATH: /run/controlweb/agent.sock
+    ports:
+      - "${WEBTERM_BIND_HOST:-127.0.0.1}:${WEBTERM_PORT:-45217}:3000"
+    volumes:
+      - type: bind
+        source: ${WEBTERM_RUNTIME_DIR:-./.runtime}/agent.sock
+        target: /run/controlweb/agent.sock
+        read_only: false
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "--quiet", "http://127.0.0.1:3000/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 5s
+

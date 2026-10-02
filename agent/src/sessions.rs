@@ -1,0 +1,497 @@
+use crate::compositor::CompositorAdapter;
+use crate::protocol::{AttachInput, AttachOutput, MAX_AGENT_FRAME_BYTES};
+use anyhow::{Context, Result, anyhow, bail};
+use base64::Engine;
+use chrono::{Local, TimeZone, Utc};
+use portable_pty::{CommandBuilder, PtySize, native_pty_system};
+use rand::distr::{Alphanumeric, SampleString};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::env;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::mpsc;
+use tokio::task;
+
+const PREFIX: &str = "webterm-";
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionMetadata {
+    pub id: String,
+    pub name: String,
+    pub tmux_session: String,
+    pub cwd: String,
+    pub shell: String,
+    pub created_at: String,
+    pub status: String,
+    pub local_window_open: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct MetadataFile {
+    sessions: HashMap<String, SessionMetadata>,
+}
+
+pub struct SessionManager {
+    state_path: PathBuf,
+    tmux_bin: String,
+    metadata: Mutex<MetadataFile>,
+    metadata_write: tokio::sync::Mutex<()>,
+}
+
+impl SessionManager {
+    pub async fn new(state_dir: PathBuf, tmux_bin: String) -> Result<Self> {
+        tokio::fs::create_dir_all(&state_dir).await?;
+        let state_path = state_dir.join("sessions.json");
+        let metadata = match tokio::fs::read_to_string(&state_path).await {
+            Ok(content) => serde_json::from_str(&content).context("decode session metadata")?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => MetadataFile::default(),
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Self {
+            state_path,
+            tmux_bin,
+            metadata: Mutex::new(metadata),
+            metadata_write: tokio::sync::Mutex::new(()),
+        })
+    }
+
+    pub async fn list(&self) -> Result<Vec<SessionMetadata>> {
+        let output = self
+            .run_tmux(&[
+                "list-sessions",
+                "-F",
+                "#{session_name}\t#{session_created}\t#{session_attached}\t#{session_path}",
+            ])
+            .await;
+        let mut live = HashMap::new();
+        if let Ok(output) = output {
+            for line in String::from_utf8_lossy(&output.stdout).lines() {
+                let fields: Vec<&str> = line.splitn(4, '\t').collect();
+                if fields.len() != 4 || !fields[0].starts_with(PREFIX) {
+                    continue;
+                }
+                let id = fields[0].trim_start_matches(PREFIX).to_owned();
+                if !valid_id(&id) {
+                    continue;
+                }
+                let created_at = timestamp_to_rfc3339(fields[1]);
+                let mut metadata = self
+                    .metadata
+                    .lock()
+                    .expect("session metadata mutex")
+                    .sessions
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| SessionMetadata {
+                        id: id.clone(),
+                        name: id.clone(),
+                        tmux_session: fields[0].to_owned(),
+                        cwd: fields[3].to_owned(),
+                        shell: default_shell(),
+                        created_at: created_at.clone(),
+                        status: "detached".to_owned(),
+                        local_window_open: false,
+                    });
+                metadata.created_at = if metadata.created_at.is_empty() {
+                    created_at
+                } else {
+                    metadata.created_at
+                };
+                metadata.status = if fields[2] == "0" {
+                    "detached".to_owned()
+                } else {
+                    "attached".to_owned()
+                };
+                metadata.cwd = fields[3].to_owned();
+                live.insert(id, metadata);
+            }
+        } else if output
+            .as_ref()
+            .err()
+            .is_some_and(|error| !is_no_sessions(error))
+        {
+            return Err(output.expect_err("tmux output error"));
+        }
+        {
+            let mut stored = self.metadata.lock().expect("session metadata mutex");
+            stored.sessions.retain(|id, _| live.contains_key(id));
+            stored.sessions.extend(live.clone());
+        }
+        self.save_metadata().await?;
+        let mut sessions: Vec<_> = live.into_values().collect();
+        sessions.sort_by(|left, right| left.created_at.cmp(&right.created_at));
+        Ok(sessions)
+    }
+
+    pub async fn create(
+        &self,
+        name: Option<String>,
+        cwd: Option<String>,
+    ) -> Result<SessionMetadata> {
+        let id = random_id();
+        let tmux_session = format!("{PREFIX}{id}");
+        let cwd = validated_cwd(cwd)?;
+        let shell = default_shell();
+        if !Path::new(&shell).is_file() {
+            bail!("configured shell does not exist: {shell}");
+        }
+        let output = self
+            .run_tmux(&["new-session", "-d", "-s", &tmux_session, "-c", &cwd, &shell])
+            .await?;
+        if !output.status.success() {
+            bail!(
+                "tmux could not create session: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        let metadata = SessionMetadata {
+            id: id.clone(),
+            name: normalized_name(name.as_deref().unwrap_or("Terminal"), &id)?,
+            tmux_session,
+            cwd,
+            shell,
+            created_at: Utc::now().to_rfc3339(),
+            status: "detached".to_owned(),
+            local_window_open: false,
+        };
+        self.metadata
+            .lock()
+            .expect("session metadata mutex")
+            .sessions
+            .insert(id, metadata.clone());
+        self.save_metadata().await?;
+        Ok(metadata)
+    }
+
+    pub async fn rename(&self, id: &str, name: String) -> Result<SessionMetadata> {
+        let name = normalized_name(&name, id)?;
+        let updated = {
+            let mut metadata = self.metadata.lock().expect("session metadata mutex");
+            let session = metadata
+                .sessions
+                .get_mut(id)
+                .ok_or_else(|| anyhow!("unknown session"))?;
+            session.name = name;
+            session.clone()
+        };
+        self.save_metadata().await?;
+        Ok(updated)
+    }
+
+    pub async fn kill(&self, id: &str) -> Result<bool> {
+        let session = self.session_for_id(id)?;
+        let output = self
+            .run_tmux(&["kill-session", "-t", &session.tmux_session])
+            .await?;
+        if !output.status.success()
+            && !String::from_utf8_lossy(&output.stderr).contains("can't find session")
+        {
+            bail!(
+                "tmux could not kill session: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        self.metadata
+            .lock()
+            .expect("session metadata mutex")
+            .sessions
+            .remove(id);
+        self.save_metadata().await?;
+        Ok(true)
+    }
+
+    pub async fn open_local(&self, id: &str) -> Result<SessionMetadata> {
+        let session = self.session_for_id(id)?;
+        let environment = graphical_environment();
+        let compositor = CompositorAdapter::detect(&environment);
+        compositor.launch_terminal(
+            &session.tmux_session,
+            Path::new(&session.cwd),
+            &environment,
+            &self.tmux_bin,
+        )?;
+        let mut metadata = session;
+        metadata.local_window_open = true;
+        self.metadata
+            .lock()
+            .expect("session metadata mutex")
+            .sessions
+            .insert(id.to_owned(), metadata.clone());
+        self.save_metadata().await?;
+        Ok(metadata)
+    }
+
+    pub async fn attach<R, W>(
+        &self,
+        lines: &mut R,
+        writer: &mut W,
+        id: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<()>
+    where
+        R: AsyncBufRead + Unpin,
+        W: AsyncWrite + Unpin,
+    {
+        let session = self.session_for_id(id)?;
+        let pty_system = native_pty_system();
+        let pair = pty_system.openpty(PtySize {
+            rows: rows.clamp(2, 500),
+            cols: cols.clamp(2, 500),
+            pixel_width: 0,
+            pixel_height: 0,
+        })?;
+        let mut command = CommandBuilder::new(&self.tmux_bin);
+        command.args(["attach-session", "-t", &session.tmux_session]);
+        command.env("TERM", "xterm-256color");
+        let mut child = pair.slave.spawn_command(command)?;
+        let client_pid = child.process_id();
+        drop(pair.slave);
+        let reader = pair.master.try_clone_reader()?;
+        let mut writer_pty = pair.master.take_writer()?;
+        let master = Arc::new(Mutex::new(pair.master));
+        let (output_tx, mut output_rx) = mpsc::unbounded_channel::<AttachOutput>();
+        let output_thread = task::spawn_blocking(move || read_pty(reader, output_tx));
+        write_frame(writer, &AttachOutput::Attached { session }).await?;
+
+        loop {
+            tokio::select! {
+                Some(output) = output_rx.recv() => {
+                    let exited = matches!(output, AttachOutput::Exited);
+                    write_frame(writer, &output).await?;
+                    if exited { break; }
+                }
+                result = read_frame(lines) => {
+                    let Some(line) = result? else { break; };
+                    let input: AttachInput = serde_json::from_str(&line).context("decode attach frame")?;
+                    match input {
+                        AttachInput::Input { data } => {
+                            let bytes = base64::engine::general_purpose::STANDARD.decode(data)?;
+                            writer_pty.write_all(&bytes)?;
+                            writer_pty.flush()?;
+                        }
+                        AttachInput::Resize { cols, rows } => {
+                            master.lock().expect("pty master mutex").resize(PtySize {
+                                rows: rows.clamp(2, 500),
+                                cols: cols.clamp(2, 500),
+                                pixel_width: 0,
+                                pixel_height: 0,
+                            })?;
+                        }
+                        AttachInput::Detach => break,
+                    }
+                }
+            }
+        }
+        drop(writer_pty);
+        if let Some(client_pid) = client_pid {
+            detach_tmux_client(&self.tmux_bin, client_pid);
+        }
+        let _ = child.wait();
+        output_thread.abort();
+        Ok(())
+    }
+
+    fn session_for_id(&self, id: &str) -> Result<SessionMetadata> {
+        if !valid_id(id) {
+            bail!("invalid session id");
+        }
+        self.metadata
+            .lock()
+            .expect("session metadata mutex")
+            .sessions
+            .get(id)
+            .cloned()
+            .ok_or_else(|| anyhow!("unknown session"))
+    }
+
+    async fn run_tmux(&self, args: &[&str]) -> Result<std::process::Output> {
+        let tmux_bin = self.tmux_bin.clone();
+        let args = args
+            .iter()
+            .map(|value| (*value).to_owned())
+            .collect::<Vec<_>>();
+        task::spawn_blocking(move || {
+            std::process::Command::new(tmux_bin)
+                .args(args)
+                .stdin(Stdio::null())
+                .output()
+                .context("run tmux")
+        })
+        .await?
+    }
+
+    async fn save_metadata(&self) -> Result<()> {
+        let _write_guard = self.metadata_write.lock().await;
+        let content =
+            serde_json::to_vec_pretty(&*self.metadata.lock().expect("session metadata mutex"))?;
+        let temp_path = self.state_path.with_extension("json.tmp");
+        tokio::fs::write(&temp_path, content).await?;
+        tokio::fs::rename(temp_path, &self.state_path).await?;
+        Ok(())
+    }
+}
+
+async fn read_frame<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Option<String>> {
+    let mut line = String::new();
+    let bytes = reader.read_line(&mut line).await?;
+    if bytes == 0 {
+        return Ok(None);
+    }
+    if bytes > MAX_AGENT_FRAME_BYTES {
+        bail!("agent frame exceeds {} bytes", MAX_AGENT_FRAME_BYTES);
+    }
+    Ok(Some(line))
+}
+
+fn read_pty(mut reader: Box<dyn Read + Send>, output_tx: mpsc::UnboundedSender<AttachOutput>) {
+    let mut buffer = [0_u8; 16 * 1024];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(size) => {
+                let data = base64::engine::general_purpose::STANDARD.encode(&buffer[..size]);
+                if output_tx.send(AttachOutput::Data { data }).is_err() {
+                    return;
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    let _ = output_tx.send(AttachOutput::Exited);
+}
+
+fn detach_tmux_client(tmux_bin: &str, client_pid: u32) {
+    let output = std::process::Command::new(tmux_bin)
+        .args(["list-clients", "-F", "#{client_pid}\t#{client_tty}"])
+        .output();
+    let Ok(output) = output else {
+        return;
+    };
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        let Some((pid, tty)) = line.split_once('\t') else {
+            continue;
+        };
+        if pid == client_pid.to_string() {
+            let _ = std::process::Command::new(tmux_bin)
+                .args(["detach-client", "-t", tty])
+                .status();
+            return;
+        }
+    }
+}
+
+async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, frame: &AttachOutput) -> Result<()> {
+    writer
+        .write_all(serde_json::to_string(frame)?.as_bytes())
+        .await?;
+    writer.write_all(b"\n").await?;
+    writer.flush().await?;
+    Ok(())
+}
+
+fn default_shell() -> String {
+    env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_owned())
+}
+
+fn validated_cwd(cwd: Option<String>) -> Result<String> {
+    let path = cwd
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env::var("HOME").unwrap_or_else(|_| "/tmp".to_owned())));
+    let canonical = std::fs::canonicalize(&path)
+        .with_context(|| format!("invalid working directory {}", path.display()))?;
+    if !canonical.is_dir() {
+        bail!("working directory is not a directory");
+    }
+    Ok(canonical.to_string_lossy().into_owned())
+}
+
+fn normalized_name(value: &str, id: &str) -> Result<String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(format!("Terminal {id}"));
+    }
+    if value.len() > 80
+        || value
+            .chars()
+            .any(|character| character == '\n' || character == '\r')
+    {
+        bail!("session name must be 1-80 characters without newlines");
+    }
+    Ok(value.to_owned())
+}
+
+fn valid_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 40
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+fn random_id() -> String {
+    Alphanumeric
+        .sample_string(&mut rand::rng(), 10)
+        .to_ascii_lowercase()
+}
+
+fn timestamp_to_rfc3339(value: &str) -> String {
+    value
+        .parse::<i64>()
+        .ok()
+        .and_then(|seconds| Local.timestamp_opt(seconds, 0).single())
+        .map(|time| time.to_rfc3339())
+        .unwrap_or_else(|| Utc::now().to_rfc3339())
+}
+
+fn is_no_sessions(error: &anyhow::Error) -> bool {
+    error.to_string().contains("No such file") || error.to_string().contains("no server running")
+}
+
+fn graphical_environment() -> HashMap<String, String> {
+    let mut environment: HashMap<_, _> = env::vars().collect();
+    if let Ok(output) = std::process::Command::new("systemctl")
+        .args(["--user", "show-environment"])
+        .output()
+    {
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            if let Some((key, value)) = line.split_once('=')
+                && matches!(
+                    key,
+                    "WAYLAND_DISPLAY"
+                        | "XDG_RUNTIME_DIR"
+                        | "DBUS_SESSION_BUS_ADDRESS"
+                        | "XDG_CURRENT_DESKTOP"
+                        | "XDG_SESSION_TYPE"
+                        | "DISPLAY"
+                        | "PATH"
+                        | "TERMINAL"
+                        | "WEBTERM_TERMINAL"
+                )
+            {
+                environment.insert(key.to_owned(), value.to_owned());
+            }
+        }
+    }
+    environment
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{normalized_name, valid_id};
+
+    #[test]
+    fn accepts_only_safe_ids() {
+        assert!(valid_id("abc-123"));
+        assert!(!valid_id("../secret"));
+        assert!(!valid_id("../other"));
+    }
+
+    #[test]
+    fn normalizes_blank_name() {
+        assert_eq!(normalized_name("  ", "abc").expect("name"), "Terminal abc");
+    }
+}

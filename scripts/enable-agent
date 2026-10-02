@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+source .env
+export PATH="$(pwd)/.local/bin:$PATH"
+systemctl --user import-environment WAYLAND_DISPLAY XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS XDG_CURRENT_DESKTOP XDG_SESSION_TYPE DISPLAY PATH TERMINAL
+systemctl --user enable --now controlweb-agent.service
+for _ in {1..50}; do [[ -S "$WEBTERM_RUNTIME_DIR/agent.sock" ]] && break; sleep 0.1; done
+[[ -S "$WEBTERM_RUNTIME_DIR/agent.sock" ]] || { journalctl --user -u controlweb-agent.service -n 80 --no-pager >&2; exit 1; }
+echo "Host agent enabled and running."

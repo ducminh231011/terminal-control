@@ -1,0 +1,19 @@
+[Unit]
+Description=Controlweb native tmux host agent
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/controlweb-agent
+WorkingDirectory=@PROJECT_DIR@
+Environment=WEBTERM_RUNTIME_DIR=@PROJECT_DIR@/.runtime
+Environment=WEBTERM_STATE_DIR=@PROJECT_DIR@/.local/state
+Environment=WEBTERM_TMUX_BIN=@PROJECT_DIR@/.local/bin/tmux
+Environment=WEBTERM_TMUX_PREFIX=webterm-
+Restart=on-failure
+RestartSec=2
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+version=3.5a
+mkdir -p .local/src .local/bin
+archive=".local/src/tmux-${version}.tar.gz"
+source_dir=".local/src/tmux-${version}"
+if [[ ! -f "$archive" ]]; then
+  curl -fsSL --retry 3 -o "$archive" "https://github.com/tmux/tmux/releases/download/${version}/tmux-${version}.tar.gz"
+fi
+if [[ ! -d "$source_dir" ]]; then
+  tar -xzf "$archive" -C .local/src
+fi
+cd "$source_dir"
+if [[ ! -f Makefile ]]; then
+  ./configure --prefix="$PWD/../../"
+fi
+make -j"$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)"
+make install
+"$PWD/../../bin/tmux" -V
+

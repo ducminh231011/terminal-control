@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+if [[ -f .env ]]; then
+  source .env
+  export PATH="$(pwd)/.local/bin:$PATH"
+  docker compose --project-name controlweb --env-file .env ps
+  printf 'agent service: '; systemctl --user is-active controlweb-agent.service 2>/dev/null || true
+  printf 'agent socket: '; [[ -S "$WEBTERM_RUNTIME_DIR/agent.sock" ]] && echo present || echo absent
+  printf 'managed tmux:\n'; tmux list-sessions -F '#{session_name} #{session_attached} attached' 2>/dev/null | awk '/^webterm-/{print}' || true
+else
+  echo ".env is missing; run make setup."
+fi

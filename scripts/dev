@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+source .env
+export PATH="$(pwd)/.local/bin:$PATH"
+mkdir -p "$WEBTERM_RUNTIME_DIR" "$WEBTERM_STATE_DIR"
+rm -f "$WEBTERM_RUNTIME_DIR/agent.sock"
+
+cargo run --manifest-path agent/Cargo.toml >/tmp/controlweb-agent-dev.log 2>&1 &
+agent_pid=$!
+cleanup() {
+  kill "$agent_pid" 2>/dev/null || true
+  wait "$agent_pid" 2>/dev/null || true
+}
+trap cleanup EXIT INT TERM
+
+for _ in {1..50}; do [[ -S "$WEBTERM_RUNTIME_DIR/agent.sock" ]] && break; sleep 0.1; done
+[[ -S "$WEBTERM_RUNTIME_DIR/agent.sock" ]] || { cat /tmp/controlweb-agent-dev.log >&2; exit 1; }
+docker compose --project-name controlweb --env-file .env up --build web

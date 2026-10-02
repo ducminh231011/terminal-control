@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+if [[ -f .env ]]; then docker compose --project-name controlweb --env-file .env down; fi
+if systemctl --user is-active --quiet controlweb-agent.service 2>/dev/null; then
+  systemctl --user stop controlweb-agent.service
+fi
+echo "Controlweb stopped. Managed tmux sessions were preserved."
+

@@ -1,0 +1,42 @@
+# Controlweb Architecture
+
+Controlweb is a self-hosted browser terminal workspace split across a native host agent and a project-only web container.
+
+## Components
+
+- **Frontend:** React, TypeScript, Vite, xterm.js, and the FitAddon. The browser keeps only terminal presentation and sends terminal bytes over WebSocket.
+- **Web backend:** A Node.js HTTP/WebSocket server in Docker. It authenticates requests, validates origins, exposes session metadata actions, and proxies terminal frames to the Unix socket.
+- **Host agent:** A Rust process running as the normal desktop user. It owns tmux lifecycle, attaches tmux clients through real PTYs, resizes PTYs, stores application metadata, and launches a local terminal emulator.
+- **Unix socket:** A project-owned socket with restrictive permissions. Docker receives only that socket, never the host filesystem, Docker socket, host PID namespace, or privileged capabilities.
+- **tmux model:** Every terminal is a tmux session named `webterm-<id>`. Only that prefix is accepted by the agent. Browser connections, local windows, and manual SSH clients can attach to the same tmux session.
+
+## Terminal flow
+
+1. The browser authenticates with the configured application token.
+2. The backend sends a typed JSON request to the host agent over the Unix socket.
+3. For an attach, the host agent runs `tmux attach-session` inside a `portable-pty` PTY.
+4. PTY output is base64 encoded as agent frames and forwarded to xterm.js over WebSocket.
+5. Browser input and resize frames travel in the reverse direction.
+6. Closing a browser WebSocket closes only that tmux client; tmux keeps the shell and child processes alive.
+
+## Local terminal integration
+
+The agent detects Niri, Hyprland, or another Wayland session through the actual environment. The compositor adapter is intentionally small for the MVP: it launches a detected terminal emulator with `tmux attach-session -t <session>`. It does not modify compositor configuration, workspaces, focus, or layout.
+
+For systemd user operation, graphical variables are not hardcoded into the unit. The agent inherits its service environment and refreshes missing graphical values from `systemctl --user show-environment` when opening a local window.
+
+## Security boundary
+
+- Remote exposure is expected only through Tailscale HTTPS.
+- Docker binds to `127.0.0.1` only.
+- A long random token gates HTTP and WebSocket access.
+- WebSocket `Origin` values must match the configured allowlist.
+- The host agent exposes typed session operations, not arbitrary command execution.
+- tmux names, IDs, names, and working directories are validated.
+- The agent runs as the normal user and uses a 0600 Unix socket.
+- The web container has one bind-mounted socket and no broad host access.
+
+## Deployment and rollback
+
+Development uses a foreground agent and project-local `.runtime` directory. Activation installs only the agent binary and a user unit, then starts the project Compose stack. Tailscale Serve is the final optional step. See `docs/ROLLBACK.md` and `docs/ACTIVATION.md`.
+

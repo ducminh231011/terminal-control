@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+project_dir=$PWD
+mkdir -p .runtime .local/state
+export PATH="$project_dir/.local/bin:$PATH"
+
+if [[ ! -f .env ]]; then
+  token="$(node -e 'console.log(require("crypto").randomBytes(32).toString("hex"))')"
+  sed "s/replace-with-a-long-random-token/$token/" .env.example > .env
+  sed -i "s#WEBTERM_RUNTIME_DIR=./.runtime#WEBTERM_RUNTIME_DIR=$project_dir/.runtime#" .env
+  sed -i "s#WEBTERM_STATE_DIR=./.local/state#WEBTERM_STATE_DIR=$project_dir/.local/state#" .env
+  sed -i "s#WEBTERM_TMUX_BIN=./.local/bin/tmux#WEBTERM_TMUX_BIN=$project_dir/.local/bin/tmux#" .env
+  echo "Created .env with a generated access token."
+else
+  echo "Keeping existing .env."
+fi
+
+for command in cargo node npm docker; do
+  if ! command -v "$command" >/dev/null 2>&1; then
+    echo "Missing required command: $command" >&2
+    exit 1
+  fi
+done
+if [[ ! -x "$project_dir/.local/bin/tmux" ]]; then
+  ./scripts/bootstrap-tmux
+fi
+
+npm --prefix web install
+cargo build --manifest-path agent/Cargo.toml
+echo "Setup complete. Use make dev for localhost development."
