@@ -201,13 +201,6 @@ function TerminalView({ session, onError, onConnected }: { session: Session; onE
     if (socketRef.current?.readyState === WebSocket.OPEN) socketRef.current.send(JSON.stringify(message));
   }, []);
 
-  const resize = useCallback(() => {
-    const terminal = terminalRef.current;
-    const fit = fitRef.current;
-    if (!terminal || !fit) return;
-    try { fit.fit(); send({ type: "resize", cols: terminal.cols, rows: terminal.rows }); } catch { }
-  }, [send]);
-
   useEffect(() => {
     if (!containerRef.current) return;
     const terminal = new Terminal({ cursorBlink: true, convertEol: false, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 14, scrollback: 5000, theme: { background: "#0b1016", foreground: "#d9e2ef", cursor: "#63d7ff" } });
@@ -218,22 +211,102 @@ function TerminalView({ session, onError, onConnected }: { session: Session; onE
     fitRef.current = fit;
     let disposed = false;
     let retryTimer: number | undefined;
+    let resizeTimer: number | undefined;
+    let resizeFrame: number | undefined;
+    let pendingActive = false;
+    let opened = false;
+    let lastSentSize = "";
+
+    const currentSize = () => {
+      const container = containerRef.current;
+      if (!container || container.clientWidth < 2 || container.clientHeight < 2) return null;
+      try { fit.fit(); } catch { return null; }
+      const cols = terminal.cols;
+      const rows = terminal.rows;
+      if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 2 || rows < 2) return null;
+      return { cols, rows };
+    };
+
+    const sendResize = (active: boolean) => {
+      if (disposed || document.hidden) return;
+      const socket = socketRef.current;
+      const size = currentSize();
+      if (!socket || socket.readyState !== WebSocket.OPEN || !size) return;
+      const key = `${size.cols}x${size.rows}`;
+      if (!opened) {
+        socket.send(JSON.stringify({ type: "open", cols: size.cols, rows: size.rows }));
+        opened = true;
+        lastSentSize = key;
+        return;
+      }
+      if (!active && key === lastSentSize) return;
+      socket.send(JSON.stringify({ type: "resize", cols: size.cols, rows: size.rows, active }));
+      lastSentSize = key;
+    };
+
+    const scheduleResize = (active = false) => {
+      if (disposed || (document.hidden && !active)) return;
+      pendingActive = pendingActive || active;
+      if (resizeTimer !== undefined) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(() => {
+        resizeFrame = window.requestAnimationFrame(() => {
+          resizeTimer = undefined;
+          resizeFrame = undefined;
+          const shouldActivate = pendingActive;
+          pendingActive = false;
+          sendResize(shouldActivate);
+        });
+      }, 40);
+    };
+
     const connect = () => {
       if (disposed) return;
+      opened = false;
+      lastSentSize = "";
       const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}${appBase}/ws/sessions/${session.id}`);
       socketRef.current = socket;
-      socket.addEventListener("open", () => { setConnected(true); onConnected(); fit.fit(); terminal.focus(); socket.send(JSON.stringify({ type: "open", cols: terminal.cols, rows: terminal.rows })); });
+      socket.addEventListener("open", () => { setConnected(true); onConnected(); terminal.focus(); scheduleResize(true); });
       socket.addEventListener("message", (event) => { const frame = JSON.parse(event.data) as { type: string; data?: string; message?: string; code?: string }; if (frame.type === "data" && frame.data) terminal.write(decode(frame.data)); if (frame.type === "error") onError(frame.message ?? (frame.code === "tmux_unavailable" ? "tmux is unavailable on the host" : "Terminal connection error")); });
-      socket.addEventListener("close", () => { setConnected(false); if (!disposed) retryTimer = window.setTimeout(connect, 1500); });
+      socket.addEventListener("close", () => { opened = false; lastSentSize = ""; setConnected(false); if (!disposed) retryTimer = window.setTimeout(connect, 1500); });
     };
     connect();
     const dataDisposable = terminal.onData((data) => send({ type: "input", data: encode(data) }));
-    const observer = new ResizeObserver(resize);
+    const observer = new ResizeObserver(() => scheduleResize(true));
     observer.observe(containerRef.current);
-    window.visualViewport?.addEventListener("resize", resize);
-    resize();
-    return () => { disposed = true; if (retryTimer !== undefined) window.clearTimeout(retryTimer); observer.disconnect(); window.visualViewport?.removeEventListener("resize", resize); dataDisposable.dispose(); socketRef.current?.close(); terminal.dispose(); terminalRef.current = null; socketRef.current = null; };
-  }, [onConnected, onError, resize, send, session.id]);
+    const onViewportResize = () => scheduleResize(true);
+    const onVisibilityChange = () => { if (!document.hidden) scheduleResize(true); };
+    const onWindowFocus = () => scheduleResize(true);
+    const onPointerDown = () => scheduleResize(true);
+    const onFocusIn = () => scheduleResize(true);
+    window.visualViewport?.addEventListener("resize", onViewportResize);
+    window.addEventListener("resize", onViewportResize);
+    window.addEventListener("orientationchange", onViewportResize);
+    window.addEventListener("focus", onWindowFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    containerRef.current.addEventListener("pointerdown", onPointerDown);
+    containerRef.current.addEventListener("focusin", onFocusIn);
+    scheduleResize(true);
+    document.fonts?.ready.then(() => scheduleResize(true));
+    return () => {
+      disposed = true;
+      if (retryTimer !== undefined) window.clearTimeout(retryTimer);
+      if (resizeTimer !== undefined) window.clearTimeout(resizeTimer);
+      if (resizeFrame !== undefined) window.cancelAnimationFrame(resizeFrame);
+      observer.disconnect();
+      window.visualViewport?.removeEventListener("resize", onViewportResize);
+      window.removeEventListener("resize", onViewportResize);
+      window.removeEventListener("orientationchange", onViewportResize);
+      window.removeEventListener("focus", onWindowFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      containerRef.current?.removeEventListener("pointerdown", onPointerDown);
+      containerRef.current?.removeEventListener("focusin", onFocusIn);
+      dataDisposable.dispose();
+      socketRef.current?.close();
+      terminal.dispose();
+      terminalRef.current = null;
+      socketRef.current = null;
+    };
+  }, [onConnected, onError, send, session.id]);
 
   const control = (label: string, value: string) => <button onClick={() => { send({ type: "input", data: encode(value) }); terminalRef.current?.focus(); }}>{label}</button>;
   const paste = async () => { try { const text = await navigator.clipboard.readText(); send({ type: "input", data: encode(text) }); terminalRef.current?.focus(); } catch { onError("Clipboard permission was denied"); } };

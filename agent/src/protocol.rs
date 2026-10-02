@@ -34,8 +34,15 @@ pub enum Request {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AttachInput {
-    Input { data: String },
-    Resize { cols: u16, rows: u16 },
+    Input {
+        data: String,
+    },
+    Resize {
+        cols: u16,
+        rows: u16,
+        #[serde(default)]
+        active: bool,
+    },
     Detach,
 }
 

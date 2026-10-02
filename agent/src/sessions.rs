@@ -13,6 +13,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 use tokio::task;
@@ -329,12 +330,24 @@ impl SessionManager {
         let mut child = pair.slave.spawn_command(command)?;
         let client_pid = child.process_id();
         drop(pair.slave);
+        if session.managed {
+            set_latest_window_size(&self.tmux_bin, &session.tmux_session);
+        }
+        if let Some(client_pid) = client_pid {
+            activate_tmux_client(&self.tmux_bin, &session.tmux_session, client_pid);
+        }
         let reader = pair.master.try_clone_reader()?;
         let mut writer_pty = pair.master.take_writer()?;
         let master = Arc::new(Mutex::new(pair.master));
         let (output_tx, mut output_rx) = mpsc::unbounded_channel::<AttachOutput>();
         let output_thread = task::spawn_blocking(move || read_pty(reader, output_tx));
-        write_frame(writer, &AttachOutput::Attached { session }).await?;
+        write_frame(
+            writer,
+            &AttachOutput::Attached {
+                session: session.clone(),
+            },
+        )
+        .await?;
 
         loop {
             tokio::select! {
@@ -352,13 +365,20 @@ impl SessionManager {
                             writer_pty.write_all(&bytes)?;
                             writer_pty.flush()?;
                         }
-                        AttachInput::Resize { cols, rows } => {
+                        AttachInput::Resize { cols, rows, active } => {
+                            let rows = rows.clamp(2, 500);
+                            let cols = cols.clamp(2, 500);
                             master.lock().expect("pty master mutex").resize(PtySize {
-                                rows: rows.clamp(2, 500),
-                                cols: cols.clamp(2, 500),
+                                rows,
+                                cols,
                                 pixel_width: 0,
                                 pixel_height: 0,
                             })?;
+                            if active {
+                                if let Some(client_pid) = client_pid {
+                                    activate_tmux_client(&self.tmux_bin, &session.tmux_session, client_pid);
+                                }
+                            }
                         }
                         AttachInput::Detach => break,
                     }
@@ -475,23 +495,45 @@ async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, frame: &AttachOutput
 }
 
 fn detach_tmux_client(tmux_bin: &str, client_pid: u32) {
+    if let Some(tty) = tmux_client_tty(tmux_bin, client_pid) {
+        let _ = std::process::Command::new(tmux_bin)
+            .args(["detach-client", "-t", &tty])
+            .status();
+    }
+}
+
+fn activate_tmux_client(tmux_bin: &str, session: &str, client_pid: u32) {
+    for _ in 0..5 {
+        if let Some(tty) = tmux_client_tty(tmux_bin, client_pid) {
+            let result = std::process::Command::new(tmux_bin)
+                .args(["switch-client", "-c", &tty, "-t", session])
+                .status();
+            if result.is_ok_and(|status| status.success()) {
+                return;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn set_latest_window_size(tmux_bin: &str, session: &str) {
+    let _ = std::process::Command::new(tmux_bin)
+        .args(["set-option", "-t", session, "window-size", "latest"])
+        .status();
+}
+
+fn tmux_client_tty(tmux_bin: &str, client_pid: u32) -> Option<String> {
     let output = std::process::Command::new(tmux_bin)
         .args(["list-clients", "-F", "#{client_pid}\t#{client_tty}"])
-        .output();
-    let Ok(output) = output else {
-        return;
-    };
-    for line in String::from_utf8_lossy(&output.stdout).lines() {
-        let Some((pid, tty)) = line.split_once('\t') else {
-            continue;
-        };
-        if pid == client_pid.to_string() {
-            let _ = std::process::Command::new(tmux_bin)
-                .args(["detach-client", "-t", tty])
-                .status();
-            return;
-        }
-    }
+        .output()
+        .ok()?;
+    let pid = client_pid.to_string();
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .find_map(|line| {
+            let (line_pid, tty) = line.split_once('\t')?;
+            (line_pid == pid).then(|| tty.to_owned())
+        })
 }
 
 fn default_shell() -> String {

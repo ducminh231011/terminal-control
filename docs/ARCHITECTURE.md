@@ -20,6 +20,8 @@ Controlweb is a self-hosted browser terminal workspace split across a native hos
 5. Browser input and resize frames travel in the reverse direction.
 6. Closing a browser WebSocket closes only that tmux client; tmux keeps the shell and child processes alive.
 
+The frontend fits each visible terminal container and sends a debounced resize only after xterm.js reports valid dimensions. A visible, focused, or newly attached browser marks its resize as active; hidden tabs do not continually overwrite the active client's size. The agent applies the PTY `TIOCSWINSZ` equivalent and uses tmux's supported `window-size latest` policy, explicitly selecting the active ControlWeb client before applying its resize. tmux has one shared window size for a session, so simultaneous clients cannot have independent pane grids; the most recently active client wins and other clients render the shared window within their viewport.
+
 ## Local terminal integration
 
 The agent detects Niri, Hyprland, or another Wayland session through the actual environment. The compositor adapter is intentionally small for the MVP: it launches a detected terminal emulator with `tmux attach-session -t <session>`. It does not modify compositor configuration, workspaces, focus, or layout.

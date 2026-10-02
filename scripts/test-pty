@@ -6,11 +6,13 @@ source .env
 export WEBTERM_AUTH_TOKEN
 
 tmux_bin="${WEBTERM_TMUX_BIN:-$(./scripts/resolve-tmux)}"
+export WEBTERM_TMUX_BIN="$tmux_bin"
 "$tmux_bin" -V
 
 node <<'NODE'
 const fs = require("node:fs");
 const http = require("node:http");
+const { execFileSync } = require("node:child_process");
 const WebSocket = require("./web/node_modules/ws");
 
 const env = Object.fromEntries(
@@ -94,6 +96,44 @@ function attach(sessionId, cookie, marker) {
   });
 }
 
+function tmuxState(sessionName) {
+  const tmux = process.env.WEBTERM_TMUX_BIN;
+  const clients = execFileSync(tmux, ["list-clients", "-t", sessionName, "-F", "#{client_name}|#{client_width}x#{client_height}"], { encoding: "utf8" })
+    .trim()
+    .split("\n")
+    .filter(Boolean);
+  const window = execFileSync(tmux, ["list-windows", "-t", sessionName, "-F", "#{window_width}x#{window_height}"], { encoding: "utf8" }).trim();
+  return { clients, window };
+}
+
+function attachClient(sessionId, cookie, cols, rows) {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(`${baseUrl.protocol === "https:" ? "wss" : "ws"}://${baseUrl.host}/ws/sessions/${sessionId}`, {
+      headers: { Cookie: cookie, Origin: baseUrl.origin },
+    });
+    const timeout = setTimeout(() => {
+      socket.terminate();
+      reject(new Error("multi-client attach timed out"));
+    }, 8000);
+    socket.on("open", () => socket.send(JSON.stringify({ type: "open", cols, rows })));
+    socket.on("message", (raw) => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.type === "error") {
+        clearTimeout(timeout);
+        reject(new Error(frame.message ?? "multi-client attach failed"));
+      } else if (frame.type === "attached") {
+        clearTimeout(timeout);
+        resolve(socket);
+      }
+    });
+    socket.on("error", reject);
+  });
+}
+
+function wait(milliseconds) {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
 (async () => {
   const authBody = JSON.stringify({ token: env.WEBTERM_AUTH_TOKEN });
   const login = await request("/api/auth", {
@@ -111,11 +151,35 @@ function attach(sessionId, cookie, marker) {
   });
   if (created.status !== 201) throw new Error(`session creation failed (${created.status})`);
   const session = JSON.parse(created.body);
+  const openSockets = [];
   try {
     await attach(session.id, cookie, "CONTROLWEB_REAL_PTY_OK");
     await attach(session.id, cookie, "CONTROLWEB_REAL_PTY_REATTACH_OK");
-    console.log("managed PTY attach/input/resize/detach/reattach: OK");
+    const [desktop, phone] = await Promise.all([
+      attachClient(session.id, cookie, 160, 50),
+      attachClient(session.id, cookie, 45, 25),
+    ]);
+    openSockets.push(desktop, phone);
+    phone.send(JSON.stringify({ type: "resize", cols: 45, rows: 25, active: true }));
+    await wait(250);
+    const phoneSize = tmuxState(session.tmux_session);
+    if (phoneSize.window !== "45x24") {
+      throw new Error(`phone client did not become active after resize: ${phoneSize.window}`);
+    }
+    desktop.send(JSON.stringify({ type: "resize", cols: 160, rows: 50, active: true }));
+    await wait(250);
+    const afterDesktopActivation = tmuxState(session.tmux_session);
+    if (afterDesktopActivation.window !== "160x49") {
+      throw new Error(`desktop client did not become active after resize: ${afterDesktopActivation.window}`);
+    }
+    for (const socket of openSockets) {
+      socket.send(JSON.stringify({ type: "detach" }));
+      socket.close();
+    }
+    openSockets.length = 0;
+    console.log("managed PTY attach/input/resize/detach/reattach and multi-client sizing: OK");
   } finally {
+    for (const socket of openSockets) socket.terminate();
     await request(`/api/sessions/${session.id}`, { method: "DELETE", headers: { Cookie: cookie } });
   }
 })().catch((error) => {
