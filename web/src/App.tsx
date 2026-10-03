@@ -8,15 +8,22 @@ import {
   GRID_PRESETS,
   MAX_TERMINAL_FONT_SIZE,
   MIN_TERMINAL_FONT_SIZE,
+  SCALE_PRESETS,
+  VIRTUAL_RESOLUTION_PRESETS,
   clampFontSize,
   clampGridValue,
+  clampScale,
+  clampVirtualDimension,
+  deriveVirtualDisplay,
   normalizeTerminalDisplay,
   targetGrid,
+  virtualAspectRatio,
   type AspectPreset,
   type DisplayMode,
   type DisplayPreset,
   type TerminalDisplayPreferences,
   type TerminalSize,
+  type VirtualResolutionPreset,
 } from "./terminalDisplay";
 
 type Session = {
@@ -103,17 +110,39 @@ function storedDisplayPreferences(): TerminalDisplayPreferences {
 
 function TerminalDisplaySettings({ preferences, actualSize, onChange, onPreset, onReset }: { preferences: TerminalDisplayPreferences; actualSize: TerminalSize | null; onChange: (update: Partial<TerminalDisplayPreferences>) => void; onPreset: (preset: DisplayPreset) => void; onReset: () => void }) {
   const selectedGrid = `${preferences.targetCols}x${preferences.targetRows}`;
+  const virtualDisplay = deriveVirtualDisplay(preferences);
+  const selectedScale = SCALE_PRESETS.includes(preferences.scale as typeof SCALE_PRESETS[number]) ? String(preferences.scale) : "custom";
+  const updateVirtualWidth = (value: number) => {
+    const width = clampVirtualDimension(value, preferences.virtualWidth);
+    const ratio = virtualAspectRatio({ ...preferences, virtualWidth: width });
+    onChange({ virtualWidth: width, ...(preferences.lockAspect && ratio ? { virtualHeight: clampVirtualDimension(width / ratio, preferences.virtualHeight) } : {}) });
+  };
+  const updateVirtualHeight = (value: number) => {
+    const height = clampVirtualDimension(value, preferences.virtualHeight);
+    const ratio = virtualAspectRatio({ ...preferences, virtualHeight: height });
+    onChange({ virtualHeight: height, ...(preferences.lockAspect && ratio ? { virtualWidth: clampVirtualDimension(height * ratio, preferences.virtualWidth) } : {}) });
+  };
   return <div className="display-settings">
     <h3>Terminal display</h3>
     <label>Mode<select value={preferences.mode} onChange={(event) => onChange({ mode: event.target.value as DisplayMode })}><option value="automatic">Automatic</option><option value="preset">Preset</option><option value="custom">Custom</option></select></label>
     {preferences.mode === "preset" && <label>Density<select value={preferences.preset} onChange={(event) => onPreset(event.target.value as DisplayPreset)}>{Object.entries(DISPLAY_PRESETS).map(([id, preset]) => <option key={id} value={id}>{preset.label}</option>)}</select></label>}
     <label>Target grid<select value={selectedGrid} onChange={(event) => { const selected = GRID_PRESETS.find((grid) => grid.id === event.target.value); if (selected) onChange({ mode: "preset", targetCols: selected.cols, targetRows: selected.rows }); }}><option value={selectedGrid}>{preferences.targetCols} × {preferences.targetRows}</option>{GRID_PRESETS.filter((grid) => grid.id !== selectedGrid).map((grid) => <option key={grid.id} value={grid.id}>{grid.label}</option>)}</select></label>
-    <label>Aspect<select value={preferences.aspect} onChange={(event) => onChange({ aspect: event.target.value as AspectPreset })}><option value="auto">Auto</option><option value="16:9">16:9</option><option value="16:10">16:10</option><option value="4:3">4:3</option><option value="3:2">3:2</option><option value="portrait">Phone portrait</option><option value="landscape">Phone landscape</option><option value="custom">Custom target ratio</option></select></label>
+    <label>Aspect<select value={preferences.aspect} onChange={(event) => onChange({ aspect: event.target.value as AspectPreset })}><option value="auto">Auto</option><option value="16:9">16:9</option><option value="16:10">16:10</option><option value="4:3">4:3</option><option value="3:2">3:2</option><option value="21:9">21:9</option><option value="portrait">Phone portrait</option><option value="landscape">Phone landscape</option><option value="custom">Custom target ratio</option></select></label>
     {preferences.mode === "custom" && <div className="display-grid-inputs"><label>Columns<input type="number" min="2" max="500" value={preferences.targetCols} onChange={(event) => onChange({ targetCols: clampGridValue(Number(event.target.value), preferences.targetCols) })} /></label><label>Rows<input type="number" min="2" max="500" value={preferences.targetRows} onChange={(event) => onChange({ targetRows: clampGridValue(Number(event.target.value), preferences.targetRows) })} /></label></div>}
     <label className="font-size-control">Font size <span>{preferences.fontSize} px</span><input type="range" min={MIN_TERMINAL_FONT_SIZE} max={MAX_TERMINAL_FONT_SIZE} value={preferences.fontSize} onChange={(event) => onChange({ fontSize: clampFontSize(Number(event.target.value)), mode: preferences.mode === "automatic" ? "automatic" : "custom" })} /></label>
+    <div className="display-advanced">
+      <strong>Virtual display</strong>
+      <label>Virtual resolution<select value={preferences.virtualResolution} onChange={(event) => { const virtualResolution = event.target.value as VirtualResolutionPreset; const selected = VIRTUAL_RESOLUTION_PRESETS.find((resolution) => resolution.id === virtualResolution); const hasDimensions = selected && "width" in selected && "height" in selected; onChange({ virtualResolution, ...(hasDimensions ? { virtualWidth: selected.width, virtualHeight: selected.height } : {}) }); }}>{VIRTUAL_RESOLUTION_PRESETS.map((resolution) => <option key={resolution.id} value={resolution.id}>{resolution.label}</option>)}</select></label>
+      {preferences.virtualResolution === "custom" && <div className="display-grid-inputs"><label>Virtual width<input type="number" min="320" max="7680" value={preferences.virtualWidth} onChange={(event) => updateVirtualWidth(Number(event.target.value))} /></label><label>Virtual height<input type="number" min="320" max="7680" value={preferences.virtualHeight} onChange={(event) => updateVirtualHeight(Number(event.target.value))} /></label></div>}
+      <label>Scale<select value={selectedScale} onChange={(event) => onChange({ scale: event.target.value === "custom" ? clampScale(preferences.scale) : clampScale(Number(event.target.value)) })}>{SCALE_PRESETS.map((scale) => <option key={scale} value={scale}>{scale}%</option>)}<option value="custom">Custom</option></select></label>
+      {selectedScale === "custom" && <label className="font-size-control">Custom scale <span>{preferences.scale}%</span><input type="range" min="50" max="150" step="1" value={preferences.scale} onChange={(event) => onChange({ scale: clampScale(Number(event.target.value)) })} /></label>}
+      <label className="display-checkbox"><input type="checkbox" checked={preferences.lockAspect} onChange={(event) => { const lockAspect = event.target.checked; const ratio = virtualAspectRatio(preferences); onChange({ lockAspect, ...(lockAspect ? { virtualHeight: clampVirtualDimension(preferences.virtualWidth / ratio, preferences.virtualHeight) } : {}) }); }} /> Lock aspect ratio</label>
+      <label className="display-checkbox"><input type="checkbox" checked={preferences.fitToScreen} onChange={(event) => onChange({ fitToScreen: event.target.checked })} /> Fit to screen</label>
+    </div>
     <label className="display-checkbox"><input type="checkbox" checked={preferences.functionKeys} onChange={(event) => onChange({ functionKeys: event.target.checked })} /> Function-key row on mobile</label>
-    <div className="display-actual"><span>Actual</span><strong>{actualSize ? `${actualSize.cols} × ${actualSize.rows}` : "—"}</strong><small>{actualSize ? `${actualSize.fontSize} px` : "Waiting for terminal"}</small></div>
-    {preferences.fontSize <= 8 && <div className="muted">Very small text may be difficult to read.</div>}
+    <div className="display-actual"><span>Virtual</span><strong>{virtualDisplay.virtual ? `${virtualDisplay.virtual.width} × ${virtualDisplay.virtual.height}` : "Auto"}</strong><small>{preferences.scale}% · {preferences.aspect}</small></div>
+    <div className="display-actual"><span>Actual terminal</span><strong>{actualSize ? `${actualSize.cols} × ${actualSize.rows}` : "—"}</strong><small>{actualSize ? `${actualSize.fontSize} px` : "Waiting for terminal"}</small></div>
+    {(actualSize?.fontSize ?? virtualDisplay.fontSize) <= 8 && <div className="muted">Very small text may be difficult to read.</div>}
     <button type="button" className="secondary-button" onClick={onReset}>Reset terminal display</button>
   </div>;
 }
@@ -390,11 +419,15 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
 
     const applyDisplayPreferences = () => {
       const preferences = displayPreferencesRef.current;
-      terminal.options.fontSize = clampFontSize(preferences.fontSize);
+      const virtualDisplay = deriveVirtualDisplay(preferences);
+      const virtualModeActive = preferences.virtualResolution !== "auto" || preferences.scale !== 100;
+      terminal.options.fontSize = virtualModeActive ? virtualDisplay.fontSize : clampFontSize(preferences.fontSize);
       try { fit.fit(); } catch { return; }
-      const grid = targetGrid(preferences);
-      if (!grid || preferences.mode === "automatic" || preferences.mode === "custom" || preferences.preset === "compact" || preferences.preset === "balanced") return;
-      for (let fontSize = clampFontSize(preferences.fontSize); fontSize >= MIN_TERMINAL_FONT_SIZE; fontSize -= 1) {
+      const grid = virtualModeActive ? virtualDisplay.targetGrid : targetGrid(preferences);
+      const shouldFitTarget = virtualModeActive ? preferences.fitToScreen : Boolean(grid && preferences.mode === "preset" && preferences.preset !== "compact" && preferences.preset !== "balanced");
+      if (!grid || !shouldFitTarget) return;
+      const startingFontSize = virtualModeActive ? virtualDisplay.fontSize : clampFontSize(preferences.fontSize);
+      for (let fontSize = startingFontSize; fontSize >= MIN_TERMINAL_FONT_SIZE; fontSize -= 1) {
         terminal.options.fontSize = fontSize;
         try { fit.fit(); } catch { return; }
         if (terminal.cols >= grid.cols && terminal.rows >= grid.rows) break;

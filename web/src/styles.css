@@ -37,6 +37,8 @@ button { cursor: pointer; }
 .display-settings .font-size-control input { grid-column: 1 / -1; width: 100%; accent-color: #63d7ff; }
 .display-grid-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .display-grid-inputs label { display: flex; flex-direction: column; gap: 4px; }
+.display-advanced { display: flex; flex-direction: column; gap: 8px; border: 1px solid #253646; border-radius: 7px; padding: 8px; background: #0a121b; }
+.display-advanced > strong { color: #dff8ff; font-size: 12px; }
 .display-actual { display: flex; align-items: baseline; gap: 7px; padding: 7px 8px; border-radius: 6px; background: #0b141e; color: #9db1c4; font-size: 11px; }
 .display-actual strong { color: #dff8ff; font-size: 13px; }
 .display-actual small { margin-left: auto; color: #71869a; }
