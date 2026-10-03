@@ -177,6 +177,54 @@ function exerciseManagedScroll(sessionId, cookie, sessionName, socketName) {
   });
 }
 
+function captureFunctionKey(sessionId, cookie, label, sequence) {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(`${baseUrl.protocol === "https:" ? "wss" : "ws"}://${baseUrl.host}/ws/sessions/${sessionId}`, {
+      headers: { Cookie: cookie, Origin: baseUrl.origin },
+    });
+    const marker = `CONTROLWEB_${label}_`;
+    const markerEscape = [...Buffer.from(marker)].map((byte) => `\\x${byte.toString(16).padStart(2, "0")}`).join("");
+    const count = Buffer.byteLength(sequence);
+    let output = "";
+    let sent = false;
+    let timer = setTimeout(() => finish(new Error(`${label} capture timed out`)), 8000);
+    const finish = (error) => {
+      clearTimeout(timer);
+      socket.terminate();
+      if (error) reject(error);
+      else resolve();
+    };
+    socket.on("open", () => socket.send(JSON.stringify({ type: "open", cols: 120, rows: 40 })));
+    socket.on("message", (raw) => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.type === "error") {
+        finish(new Error(frame.message ?? `${label} capture attach failed`));
+        return;
+      }
+      if (frame.type === "attached" && !sent) {
+        sent = true;
+        const command = `/bin/sh -c 'old=$(stty -g); stty raw -echo; bytes=$(dd bs=1 count=${count} 2>/dev/null | od -An -tx1 | tr -d " \\n"); stty "$old"; printf "${markerEscape}%s\\n" "$bytes"'\n`;
+        socket.send(JSON.stringify({ type: "input", data: Buffer.from(command).toString("base64") }));
+        setTimeout(() => socket.send(JSON.stringify({ type: "input", data: Buffer.from(sequence).toString("base64") })), 200);
+        return;
+      }
+      if (frame.type !== "data") return;
+      output += Buffer.from(frame.data, "base64").toString();
+      const markerIndex = output.lastIndexOf(marker);
+      if (markerIndex < 0) return;
+      const line = output.slice(markerIndex + marker.length).split(/\r?\n/)[0].replace(/\s/g, "").toLowerCase();
+      const expected = Buffer.from(sequence).toString("hex");
+      if (line !== expected) {
+        finish(new Error(`${label} sequence mismatch: expected ${expected}, got ${line}`));
+        return;
+      }
+      socket.send(JSON.stringify({ type: "detach" }));
+      setTimeout(() => finish(), 100);
+    });
+    socket.on("error", finish);
+  });
+}
+
 function runCommand(sessionId, cookie, command, marker) {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(`${baseUrl.protocol === "https:" ? "wss" : "ws"}://${baseUrl.host}/ws/sessions/${sessionId}`, {
@@ -281,6 +329,10 @@ function wait(milliseconds) {
     await attach(session.id, cookie, "CONTROLWEB_REAL_PTY_OK");
     await attach(session.id, cookie, "CONTROLWEB_REAL_PTY_REATTACH_OK");
     await exerciseManagedScroll(session.id, cookie, session.tmux_session, session.tmux_socket);
+    for (const [label, sequence] of [["F1", "\x1bOP"], ["F2", "\x1bOQ"], ["F5", "\x1b[15~"], ["F10", "\x1b[21~"], ["F12", "\x1b[24~"]]) {
+      await captureFunctionKey(session.id, cookie, label, sequence);
+    }
+    console.log("function-key PTY sequences F1/F2/F5/F10/F12: OK");
     const sudoOutput = await runCommand(
       session.id,
       cookie,

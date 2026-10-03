@@ -2,6 +2,22 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
+import {
+  DEFAULT_TERMINAL_DISPLAY,
+  DISPLAY_PRESETS,
+  GRID_PRESETS,
+  MAX_TERMINAL_FONT_SIZE,
+  MIN_TERMINAL_FONT_SIZE,
+  clampFontSize,
+  clampGridValue,
+  normalizeTerminalDisplay,
+  targetGrid,
+  type AspectPreset,
+  type DisplayMode,
+  type DisplayPreset,
+  type TerminalDisplayPreferences,
+  type TerminalSize,
+} from "./terminalDisplay";
 
 type Session = {
   id: string;
@@ -68,6 +84,40 @@ function storedBoolean(key: string, defaultValue: boolean): boolean {
   return value === null ? defaultValue : value === "true";
 }
 
+const FUNCTION_KEYS = [
+  ["F1", "\x1bOP"], ["F2", "\x1bOQ"], ["F3", "\x1bOR"], ["F4", "\x1bOS"],
+  ["F5", "\x1b[15~"], ["F6", "\x1b[17~"], ["F7", "\x1b[18~"], ["F8", "\x1b[19~"],
+  ["F9", "\x1b[20~"], ["F10", "\x1b[21~"], ["F11", "\x1b[23~"], ["F12", "\x1b[24~"],
+] as const;
+
+const DISPLAY_STORAGE_KEY = "controlweb.terminal_display";
+
+function storedDisplayPreferences(): TerminalDisplayPreferences {
+  try {
+    const stored = localStorage.getItem(DISPLAY_STORAGE_KEY);
+    return stored ? normalizeTerminalDisplay(JSON.parse(stored)) : DEFAULT_TERMINAL_DISPLAY;
+  } catch {
+    return DEFAULT_TERMINAL_DISPLAY;
+  }
+}
+
+function TerminalDisplaySettings({ preferences, actualSize, onChange, onPreset, onReset }: { preferences: TerminalDisplayPreferences; actualSize: TerminalSize | null; onChange: (update: Partial<TerminalDisplayPreferences>) => void; onPreset: (preset: DisplayPreset) => void; onReset: () => void }) {
+  const selectedGrid = `${preferences.targetCols}x${preferences.targetRows}`;
+  return <div className="display-settings">
+    <h3>Terminal display</h3>
+    <label>Mode<select value={preferences.mode} onChange={(event) => onChange({ mode: event.target.value as DisplayMode })}><option value="automatic">Automatic</option><option value="preset">Preset</option><option value="custom">Custom</option></select></label>
+    {preferences.mode === "preset" && <label>Density<select value={preferences.preset} onChange={(event) => onPreset(event.target.value as DisplayPreset)}>{Object.entries(DISPLAY_PRESETS).map(([id, preset]) => <option key={id} value={id}>{preset.label}</option>)}</select></label>}
+    <label>Target grid<select value={selectedGrid} onChange={(event) => { const selected = GRID_PRESETS.find((grid) => grid.id === event.target.value); if (selected) onChange({ mode: "preset", targetCols: selected.cols, targetRows: selected.rows }); }}><option value={selectedGrid}>{preferences.targetCols} × {preferences.targetRows}</option>{GRID_PRESETS.filter((grid) => grid.id !== selectedGrid).map((grid) => <option key={grid.id} value={grid.id}>{grid.label}</option>)}</select></label>
+    <label>Aspect<select value={preferences.aspect} onChange={(event) => onChange({ aspect: event.target.value as AspectPreset })}><option value="auto">Auto</option><option value="16:9">16:9</option><option value="16:10">16:10</option><option value="4:3">4:3</option><option value="3:2">3:2</option><option value="portrait">Phone portrait</option><option value="landscape">Phone landscape</option><option value="custom">Custom target ratio</option></select></label>
+    {preferences.mode === "custom" && <div className="display-grid-inputs"><label>Columns<input type="number" min="2" max="500" value={preferences.targetCols} onChange={(event) => onChange({ targetCols: clampGridValue(Number(event.target.value), preferences.targetCols) })} /></label><label>Rows<input type="number" min="2" max="500" value={preferences.targetRows} onChange={(event) => onChange({ targetRows: clampGridValue(Number(event.target.value), preferences.targetRows) })} /></label></div>}
+    <label className="font-size-control">Font size <span>{preferences.fontSize} px</span><input type="range" min={MIN_TERMINAL_FONT_SIZE} max={MAX_TERMINAL_FONT_SIZE} value={preferences.fontSize} onChange={(event) => onChange({ fontSize: clampFontSize(Number(event.target.value)), mode: preferences.mode === "automatic" ? "automatic" : "custom" })} /></label>
+    <label className="display-checkbox"><input type="checkbox" checked={preferences.functionKeys} onChange={(event) => onChange({ functionKeys: event.target.checked })} /> Function-key row on mobile</label>
+    <div className="display-actual"><span>Actual</span><strong>{actualSize ? `${actualSize.cols} × ${actualSize.rows}` : "—"}</strong><small>{actualSize ? `${actualSize.fontSize} px` : "Waiting for terminal"}</small></div>
+    {preferences.fontSize <= 8 && <div className="muted">Very small text may be difficult to read.</div>}
+    <button type="button" className="secondary-button" onClick={onReset}>Reset terminal display</button>
+  </div>;
+}
+
 export function App() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
   const [token, setToken] = useState("");
@@ -85,6 +135,8 @@ export function App() {
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [passwordMessage, setPasswordMessage] = useState("");
+  const [displayPreferences, setDisplayPreferences] = useState<TerminalDisplayPreferences>(storedDisplayPreferences);
+  const [actualTerminalSize, setActualTerminalSize] = useState<TerminalSize | null>(null);
 
   const refresh = useCallback(async (preferredId?: string) => {
     try {
@@ -122,6 +174,17 @@ export function App() {
   useEffect(() => { localStorage.setItem("controlweb.auto_open_web", String(autoOpenWeb)); }, [autoOpenWeb]);
   useEffect(() => { localStorage.setItem("controlweb.directory_mode", directoryMode); }, [directoryMode]);
   useEffect(() => { localStorage.setItem("controlweb.custom_directory", customDirectory); }, [customDirectory]);
+  useEffect(() => { localStorage.setItem(DISPLAY_STORAGE_KEY, JSON.stringify(displayPreferences)); }, [displayPreferences]);
+  useEffect(() => { setActualTerminalSize(null); }, [selectedId]);
+
+  const updateDisplayPreferences = (update: Partial<TerminalDisplayPreferences>) => {
+    setDisplayPreferences((current) => normalizeTerminalDisplay({ ...current, ...update }));
+  };
+
+  const selectDisplayPreset = (preset: DisplayPreset) => {
+    const selected = DISPLAY_PRESETS[preset];
+    updateDisplayPreferences({ mode: "preset", preset, targetCols: selected.cols, targetRows: selected.rows, fontSize: selected.fontSize });
+  };
 
   const defaultDirectory = () => {
     if (directoryMode === "custom") return customDirectory.trim() || undefined;
@@ -248,20 +311,57 @@ export function App() {
   }
 
   const selected = sessions.find((session) => session.id === selectedId);
-  return <main className="app-shell"><aside className="sidebar"><div className="sidebar-head"><div><div className="brand">CONTROLWEB</div><div className="muted">Persistent host sessions</div></div><button className="new-button" onClick={() => void createSession()}>+ New Terminal</button><button className="secondary-button" onClick={() => void createSession(true)}>New Terminal…</button></div><div className="session-list"><div className="session-group-label">ATTACHABLE</div>{sessions.map((session) => <button key={session.id} className={`session-item ${session.id === selectedId ? "selected" : ""}`} onClick={() => setSelectedId(session.id)}><span className={`status-dot ${session.status === "attached" ? "online" : ""}`} /><span className="session-copy"><strong>{session.name}</strong><small>{session.managed ? "Managed tmux" : "External tmux"} · {session.cwd}</small></span><span className="session-state">{session.managed ? "Managed" : "External"}</span></button>)}{sessions.length === 0 && <div className="empty">{dependencyError || <>No tmux sessions found.<br />Create one to get started.</>}</div>}{localTerminals.length > 0 && <><div className="session-group-label">LOCAL TERMINALS</div>{localTerminals.map((terminal) => <LocalTerminalItem key={terminal.id} terminal={terminal} onFocus={() => void focusLocalTerminal(terminal)} onReopen={() => void reopenLocalTerminal(terminal)} />)}</>}</div><button className="settings-button" onClick={() => setSettingsOpen((open) => !open)}>Settings</button>{settingsOpen && <section className="settings-panel"><h2>Settings</h2><label><input type="checkbox" checked={autoOpenWeb} onChange={(event) => setAutoOpenWeb(event.target.checked)} /> Auto-open new terminal in web</label><label><input type="checkbox" checked={openLocallyOnCreate} onChange={(event) => void updateOpenLocallyOnCreate(event.target.checked)} /> Open locally when creating</label><label>Default initial directory<select value={directoryMode} onChange={(event) => setDirectoryMode(event.target.value)}><option value="home">Home</option><option value="last">Last used directory</option><option value="custom">Custom path</option></select></label>{directoryMode === "custom" && <input value={customDirectory} onChange={(event) => setCustomDirectory(event.target.value)} placeholder="/home/minh" /> }<button className="secondary-button" onClick={() => void createSession(true)}>New Terminal…</button><form onSubmit={(event) => void changePassword(event)}><h3>Change password</h3><input type="password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} placeholder="Current password" autoComplete="current-password" /><input type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} placeholder="New password" autoComplete="new-password" /><button type="submit">Update password</button>{passwordMessage && <div className="muted">{passwordMessage}</div>}</form><p className="muted">External tmux sessions are attachable. Local terminals outside tmux are informational only and cannot be safely attached retroactively.</p></section>}</aside><section className="workspace">{selected ? <><header className="workspace-head"><div><h1>{selected.name}</h1><div className="session-meta">{selected.shell} · {selected.cwd} · {selected.managed ? "Managed" : "External"}</div></div><div className="workspace-actions"><button onClick={() => void openLocal(selected)}>Open locally</button>{selected.managed ? <><button onClick={() => void renameSession(selected)}>Rename</button><button className="danger" onClick={() => void killSession(selected)}>Terminate</button></> : <button onClick={() => void importSession(selected)}>Import / Manage</button>}</div></header><TerminalView key={selected.id} session={selected} onError={setError} onConnected={refreshSelected} /></> : <div className="welcome"><div className="brand">CONTROLWEB</div><h1>Your terminals, wherever you are.</h1><p>Create a persistent host terminal to begin.</p><button className="new-button" onClick={() => void createSession()}>+ New Terminal</button></div>}{notice && <div className="toast notice">{notice}</div>}{error && <div className="toast error">{error}</div>}</section></main>;
+  return <main className="app-shell">
+    <aside className="sidebar">
+      <div className="sidebar-head">
+        <div><div className="brand">CONTROLWEB</div><div className="muted">Persistent host sessions</div></div>
+        <button className="new-button" onClick={() => void createSession()}>+ New Terminal</button>
+        <button className="secondary-button" onClick={() => void createSession(true)}>New Terminal…</button>
+      </div>
+      <div className="session-list">
+        <div className="session-group-label">ATTACHABLE</div>
+        {sessions.map((session) => <button key={session.id} className={`session-item ${session.id === selectedId ? "selected" : ""}`} onClick={() => setSelectedId(session.id)}><span className={`status-dot ${session.status === "attached" ? "online" : ""}`} /><span className="session-copy"><strong>{session.name}</strong><small>{session.managed ? "Managed tmux" : "External tmux"} · {session.cwd}</small></span><span className="session-state">{session.managed ? "Managed" : "External"}</span></button>)}
+        {sessions.length === 0 && <div className="empty">{dependencyError || <>No tmux sessions found.<br />Create one to get started.</>}</div>}
+        {localTerminals.length > 0 && <><div className="session-group-label">LOCAL TERMINALS</div>{localTerminals.map((terminal) => <LocalTerminalItem key={terminal.id} terminal={terminal} onFocus={() => void focusLocalTerminal(terminal)} onReopen={() => void reopenLocalTerminal(terminal)} />)}</>}
+      </div>
+      <button className="settings-button" onClick={() => setSettingsOpen((open) => !open)}>Settings</button>
+      {settingsOpen && <section className="settings-panel">
+        <h2>Settings</h2>
+        <label><input type="checkbox" checked={autoOpenWeb} onChange={(event) => setAutoOpenWeb(event.target.checked)} /> Auto-open new terminal in web</label>
+        <label><input type="checkbox" checked={openLocallyOnCreate} onChange={(event) => void updateOpenLocallyOnCreate(event.target.checked)} /> Open locally when creating</label>
+        <label>Default initial directory<select value={directoryMode} onChange={(event) => setDirectoryMode(event.target.value)}><option value="home">Home</option><option value="last">Last used directory</option><option value="custom">Custom path</option></select></label>
+        {directoryMode === "custom" && <input value={customDirectory} onChange={(event) => setCustomDirectory(event.target.value)} placeholder="/home/minh" />}
+        <TerminalDisplaySettings preferences={displayPreferences} actualSize={actualTerminalSize} onChange={updateDisplayPreferences} onPreset={selectDisplayPreset} onReset={() => setDisplayPreferences(DEFAULT_TERMINAL_DISPLAY)} />
+        <button className="secondary-button" onClick={() => void createSession(true)}>New Terminal…</button>
+        <form onSubmit={(event) => void changePassword(event)}><h3>Change password</h3><input type="password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} placeholder="Current password" autoComplete="current-password" /><input type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} placeholder="New password" autoComplete="new-password" /><button type="submit">Update password</button>{passwordMessage && <div className="muted">{passwordMessage}</div>}</form>
+        <p className="muted">External tmux sessions are attachable. Local terminals outside tmux are informational only and cannot be safely attached retroactively.</p>
+      </section>}
+    </aside>
+    <section className="workspace">
+      {selected ? <><header className="workspace-head"><div><h1>{selected.name}</h1><div className="session-meta">{selected.shell} · {selected.cwd} · {selected.managed ? "Managed" : "External"}</div></div><div className="workspace-actions"><button onClick={() => void openLocal(selected)}>Open locally</button>{selected.managed ? <><button onClick={() => void renameSession(selected)}>Rename</button><button className="danger" onClick={() => void killSession(selected)}>Terminate</button></> : <button onClick={() => void importSession(selected)}>Import / Manage</button>}</div></header><TerminalView key={selected.id} session={selected} onError={setError} onConnected={refreshSelected} displayPreferences={displayPreferences} onActualSize={setActualTerminalSize} /></> : <div className="welcome"><div className="brand">CONTROLWEB</div><h1>Your terminals, wherever you are.</h1><p>Create a persistent host terminal to begin.</p><button className="new-button" onClick={() => void createSession()}>+ New Terminal</button></div>}
+      {notice && <div className="toast notice">{notice}</div>}{error && <div className="toast error">{error}</div>}
+    </section>
+  </main>;
 }
 
 function LocalTerminalItem({ terminal, onFocus, onReopen }: { terminal: LocalTerminal; onFocus: () => void; onReopen: () => void }) {
   return <div className="session-item local-only"><span className="status-dot" /><span className="session-copy"><strong>{terminal.title}</strong><small>{terminal.emulator} · {terminal.command} · {terminal.tty} · {terminal.cwd}</small><span className="local-actions"><button type="button" onClick={onFocus} disabled={terminal.window_id === undefined}>Focus</button><button type="button" onClick={onReopen}>Reopen as managed</button></span></span><span className="session-state">Local only</span></div>;
 }
 
-function TerminalView({ session, onError, onConnected }: { session: Session; onError: (message: string) => void; onConnected: () => void }) {
+function TerminalView({ session, onError, onConnected, displayPreferences, onActualSize }: { session: Session; onError: (message: string) => void; onConnected: () => void; displayPreferences: TerminalDisplayPreferences; onActualSize: (size: TerminalSize) => void }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
+  const displayPreferencesRef = useRef(displayPreferences);
+  const displayResizeRef = useRef<(() => void) | null>(null);
   const [connected, setConnected] = useState(false);
   const [atLatest, setAtLatest] = useState(true);
+
+  useEffect(() => {
+    displayPreferencesRef.current = displayPreferences;
+    if (!document.hidden) displayResizeRef.current?.();
+  }, [displayPreferences]);
 
   const send = useCallback((message: object) => {
     if (socketRef.current?.readyState === WebSocket.OPEN) socketRef.current.send(JSON.stringify(message));
@@ -269,7 +369,7 @@ function TerminalView({ session, onError, onConnected }: { session: Session; onE
 
   useEffect(() => {
     if (!containerRef.current) return;
-    const terminal = new Terminal({ cursorBlink: true, convertEol: false, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 14, scrollback: 10000, scrollSensitivity: 1, theme: { background: "#0b1016", foreground: "#d9e2ef", cursor: "#63d7ff" } });
+    const terminal = new Terminal({ cursorBlink: true, convertEol: false, fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: displayPreferencesRef.current.fontSize, scrollback: 10000, scrollSensitivity: 1, theme: { background: "#0b1016", foreground: "#d9e2ef", cursor: "#63d7ff" } });
     const fit = new FitAddon();
     terminal.loadAddon(fit);
     terminal.open(containerRef.current);
@@ -286,6 +386,20 @@ function TerminalView({ session, onError, onConnected }: { session: Session; onE
     let writingOutput = false;
     let touchY: number | undefined;
     let touchRemainder = 0;
+    let lastReportedSize = "";
+
+    const applyDisplayPreferences = () => {
+      const preferences = displayPreferencesRef.current;
+      terminal.options.fontSize = clampFontSize(preferences.fontSize);
+      try { fit.fit(); } catch { return; }
+      const grid = targetGrid(preferences);
+      if (!grid || preferences.mode === "automatic" || preferences.mode === "custom" || preferences.preset === "compact" || preferences.preset === "balanced") return;
+      for (let fontSize = clampFontSize(preferences.fontSize); fontSize >= MIN_TERMINAL_FONT_SIZE; fontSize -= 1) {
+        terminal.options.fontSize = fontSize;
+        try { fit.fit(); } catch { return; }
+        if (terminal.cols >= grid.cols && terminal.rows >= grid.rows) break;
+      }
+    };
 
     const isAtLatest = () => {
       const buffer = terminal.buffer.active;
@@ -303,11 +417,17 @@ function TerminalView({ session, onError, onConnected }: { session: Session; onE
     const currentSize = () => {
       const container = containerRef.current;
       if (!container || container.clientWidth < 2 || container.clientHeight < 2) return null;
-      try { fit.fit(); } catch { return null; }
+      applyDisplayPreferences();
       const cols = terminal.cols;
       const rows = terminal.rows;
       if (!Number.isInteger(cols) || !Number.isInteger(rows) || cols < 2 || rows < 2) return null;
-      return { cols, rows };
+      const size = { cols, rows, fontSize: Number(terminal.options.fontSize) };
+      const key = `${size.cols}x${size.rows}@${size.fontSize}`;
+      if (key !== lastReportedSize) {
+        lastReportedSize = key;
+        onActualSize(size);
+      }
+      return size;
     };
 
     const sendResize = (active: boolean) => {
@@ -341,6 +461,7 @@ function TerminalView({ session, onError, onConnected }: { session: Session; onE
         });
       }, 40);
     };
+    displayResizeRef.current = () => scheduleResize(true);
 
     const connect = () => {
       if (disposed) return;
@@ -452,6 +573,7 @@ function TerminalView({ session, onError, onConnected }: { session: Session; onE
       terminal.dispose();
       terminalRef.current = null;
       socketRef.current = null;
+      displayResizeRef.current = null;
     };
   }, [onConnected, onError, send, session.id]);
 
@@ -459,5 +581,11 @@ function TerminalView({ session, onError, onConnected }: { session: Session; onE
   const scrollPage = (pages: number) => { terminalRef.current?.scrollPages(pages); terminalRef.current?.focus(); };
   const jumpToLatest = () => { terminalRef.current?.scrollToBottom(); terminalRef.current?.focus(); };
   const paste = async () => { try { const text = await navigator.clipboard.readText(); send({ type: "input", data: encode(text) }); terminalRef.current?.focus(); } catch { onError("Clipboard permission was denied"); } };
-  return <div className="terminal-pane"><div className="terminal-status"><span className={`status-dot ${connected ? "online" : "offline"}`} />{connected ? "Connected" : "Connecting…"}{!atLatest && <button type="button" className="latest-button" onClick={jumpToLatest}>Jump to latest</button>}</div><div className="terminal-container" ref={containerRef} /><div className="terminal-toolbar">{control("Esc", "\x1b")}{control("Ctrl", "\x03")}{control("Alt", "\x1b")}{control("Tab", "\t")}{control("↑", "\x1b[A")}{control("↓", "\x1b[B")}{control("←", "\x1b[D")}{control("→", "\x1b[C")}{control("Home", "\x1b[H")}{control("End", "\x1b[F")}{control("PgUp", "\x1b[5~")}{control("PgDn", "\x1b[6~")}</div><div className="terminal-toolbar secondary">{control("Ctrl+C", "\x03")}{control("Ctrl+D", "\x04")}{control("Ctrl+L", "\x0c")}{control("Ctrl+Z", "\x1a")}<button type="button" onClick={() => scrollPage(-1)}>Scroll up</button><button type="button" onClick={() => scrollPage(1)}>Scroll down</button><button type="button" onClick={jumpToLatest}>Latest</button><button type="button" onClick={() => void paste()}>Paste clipboard</button></div></div>;
+  return <div className="terminal-pane">
+    <div className="terminal-status"><span className={`status-dot ${connected ? "online" : "offline"}`} />{connected ? "Connected" : "Connecting…"}{!atLatest && <button type="button" className="latest-button" onClick={jumpToLatest}>Jump to latest</button>}</div>
+    <div className="terminal-container" ref={containerRef} />
+    <div className="terminal-toolbar">{control("Esc", "\x1b")}{control("Ctrl", "\x03")}{control("Alt", "\x1b")}{control("Tab", "\t")}{control("↑", "\x1b[A")}{control("↓", "\x1b[B")}{control("←", "\x1b[D")}{control("→", "\x1b[C")}</div>
+    {displayPreferences.functionKeys && <div className="terminal-toolbar function-keys">{FUNCTION_KEYS.map(([label, value]) => control(label, value))}</div>}
+    <div className="terminal-toolbar secondary">{control("Ctrl+C", "\x03")}{control("Ctrl+D", "\x04")}{control("Ctrl+L", "\x0c")}{control("Ctrl+Z", "\x1a")}{control("Home", "\x1b[H")}{control("End", "\x1b[F")}{control("PgUp", "\x1b[5~")}{control("PgDn", "\x1b[6~")}<button type="button" onClick={() => scrollPage(-1)}>Scroll up</button><button type="button" onClick={() => scrollPage(1)}>Scroll down</button><button type="button" onClick={jumpToLatest}>Latest</button><button type="button" onClick={() => void paste()}>Paste clipboard</button></div>
+  </div>;
 }

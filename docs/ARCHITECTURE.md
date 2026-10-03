@@ -14,6 +14,7 @@ Controlweb is a self-hosted browser terminal workspace split across a native hos
 - **Local terminal migration:** Existing non-tmux terminals are inventoried as `Local only`. Reopening one creates a new managed session with its cwd and shell where available; it never hijacks or terminates the original process tree.
 - **Terminal launcher:** `controlweb-terminal` creates and opens a new managed tmux session from the caller's validated cwd. The Niri `Mod+Return` binding uses this launcher, while Kitty remains the actual emulator.
 - **Scrollback:** Managed sessions use session-scoped tmux mouse support and a bounded `history-limit` so wheel input can enter tmux copy mode without changing the user's global tmux configuration. xterm.js keeps a matching bounded client scrollback for ordinary output and external sessions; its wheel handler and mobile touch gesture scroll that buffer when no application mouse-reporting mode is active.
+- **Terminal display preferences:** Function-key controls and terminal display profiles live in browser-local storage. Automatic mode uses FitAddon; preset and custom modes change the real xterm font/grid and report the resulting dimensions to the existing PTY resize path. These settings never store credentials or alter server-side session state.
 
 ## Terminal flow
 

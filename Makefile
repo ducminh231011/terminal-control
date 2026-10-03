@@ -17,6 +17,7 @@ test:
 	cargo test --manifest-path agent/Cargo.toml
 	npm --prefix web run typecheck
 	npm --prefix web run build
+	node --experimental-strip-types scripts/test-terminal-display.mjs
 
 test-pty:
 	./scripts/test-pty
