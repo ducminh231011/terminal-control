@@ -98,6 +98,19 @@ const FUNCTION_KEYS = [
 ] as const;
 
 const DISPLAY_STORAGE_KEY = "controlweb.terminal_display";
+const MOBILE_KEYS_STORAGE_KEY = "controlweb.mobile_keys_expanded";
+
+type MobileSheet = "display" | "sessions" | "settings" | "more";
+type MobileKeyGroup = "basic" | "function" | "ctrl" | "navigation";
+type MobileDensityPreset = "readable" | "balanced" | "desktop" | "dense" | "ultra";
+
+const MOBILE_DENSITY_PRESETS: Array<{ id: MobileDensityPreset; label: string }> = [
+  { id: "readable", label: "Readable" },
+  { id: "balanced", label: "Balanced" },
+  { id: "desktop", label: "Desktop" },
+  { id: "dense", label: "Dense" },
+  { id: "ultra", label: "Ultra" },
+];
 
 function storedDisplayPreferences(): TerminalDisplayPreferences {
   try {
@@ -147,6 +160,34 @@ function TerminalDisplaySettings({ preferences, actualSize, onChange, onPreset, 
   </div>;
 }
 
+function mobileDensityPresetSelected(preferences: TerminalDisplayPreferences, preset: MobileDensityPreset): boolean {
+  if (preset === "desktop") return preferences.virtualResolution === "1920x1080" && preferences.scale === 90;
+  const displayPreset: DisplayPreset = preset === "readable" ? "compact" : preset === "ultra" ? "very-dense" : preset;
+  const resolution = preset === "dense" ? "1920x1200" : preset === "ultra" ? "2560x1440" : "auto";
+  const scale = preset === "dense" ? 80 : preset === "ultra" ? 70 : 100;
+  return preferences.preset === displayPreset && preferences.virtualResolution === resolution && preferences.scale === scale;
+}
+
+function MobileDisplayControls({ preferences, actualSize, onChange, onPreset, onReset, onDone }: { preferences: TerminalDisplayPreferences; actualSize: TerminalSize | null; onChange: (update: Partial<TerminalDisplayPreferences>) => void; onPreset: (preset: MobileDensityPreset) => void; onReset: () => void; onDone: () => void }) {
+  const virtualDisplay = deriveVirtualDisplay(preferences);
+  const updateVirtualDimension = (key: "virtualWidth" | "virtualHeight", value: number) => {
+    const nextValue = clampVirtualDimension(value, preferences[key]);
+    const next = { ...preferences, [key]: nextValue };
+    const ratio = virtualAspectRatio(next);
+    onChange({ [key]: nextValue, ...(preferences.lockAspect ? key === "virtualWidth" ? { virtualHeight: clampVirtualDimension(nextValue / ratio, preferences.virtualHeight) } : { virtualWidth: clampVirtualDimension(nextValue * ratio, preferences.virtualWidth) } : {}) });
+  };
+  return <div className="mobile-display-controls">
+    <section className="quick-density"><div className="section-kicker">Quick presets</div><div className="density-pills">{MOBILE_DENSITY_PRESETS.map((preset) => <button type="button" key={preset.id} className={mobileDensityPresetSelected(preferences, preset.id) ? "selected" : ""} onClick={() => onPreset(preset.id)}>{preset.label}</button>)}</div></section>
+    <label className="mobile-control-field"><span>Virtual resolution</span><select value={preferences.virtualResolution} onChange={(event) => { const virtualResolution = event.target.value as VirtualResolutionPreset; const selected = VIRTUAL_RESOLUTION_PRESETS.find((resolution) => resolution.id === virtualResolution); const hasDimensions = selected && "width" in selected && "height" in selected; onChange({ virtualResolution, ...(hasDimensions ? { virtualWidth: selected.width, virtualHeight: selected.height } : {}) }); }}>{VIRTUAL_RESOLUTION_PRESETS.map((resolution) => <option key={resolution.id} value={resolution.id}>{resolution.label}</option>)}</select></label>
+    <label className="mobile-control-field"><span>Aspect ratio</span><select value={preferences.aspect} onChange={(event) => onChange({ aspect: event.target.value as AspectPreset })}><option value="auto">Auto</option><option value="16:9">16:9</option><option value="16:10">16:10</option><option value="4:3">4:3</option><option value="3:2">3:2</option><option value="21:9">21:9</option><option value="portrait">Portrait</option><option value="landscape">Landscape</option><option value="custom">Custom</option></select></label>
+    <section className="mobile-scale"><div className="scale-heading"><span>Scale</span><strong>{preferences.scale}%</strong></div><div className="scale-row"><button type="button" aria-label="Decrease scale" onClick={() => onChange({ scale: clampScale(preferences.scale - 5) })}>−</button><input aria-label="Terminal scale" type="range" min="50" max="150" value={preferences.scale} onChange={(event) => onChange({ scale: clampScale(Number(event.target.value)) })} /><button type="button" aria-label="Increase scale" onClick={() => onChange({ scale: clampScale(preferences.scale + 5) })}>+</button></div><div className="scale-range"><span>50%</span><span>150%</span></div></section>
+    <div className="mobile-display-summary"><div><span>Virtual</span><strong>{virtualDisplay.virtual ? `${virtualDisplay.virtual.width} × ${virtualDisplay.virtual.height}` : "Auto"}</strong></div><div><span>Actual</span><strong>{actualSize ? `${actualSize.cols} × ${actualSize.rows}` : "—"}</strong></div><div><span>Font</span><strong>{actualSize ? `${actualSize.fontSize} px` : "—"}</strong></div></div>
+    <div className="mobile-display-toggles"><label><input type="checkbox" checked={preferences.fitToScreen} onChange={(event) => onChange({ fitToScreen: event.target.checked })} /> Fit to screen</label><label><input type="checkbox" checked={preferences.lockAspect} onChange={(event) => { const lockAspect = event.target.checked; const ratio = virtualAspectRatio(preferences); onChange({ lockAspect, ...(lockAspect ? { virtualHeight: clampVirtualDimension(preferences.virtualWidth / ratio, preferences.virtualHeight) } : {}) }); }} /> Lock aspect ratio</label></div>
+    <details className="mobile-advanced"><summary>Advanced</summary><div className="mobile-advanced-content"><label className="mobile-control-field"><span>Mode</span><select value={preferences.mode} onChange={(event) => onChange({ mode: event.target.value as DisplayMode })}><option value="automatic">Automatic</option><option value="preset">Preset</option><option value="custom">Custom</option></select></label><div className="display-grid-inputs"><label>Target columns<input type="number" min="2" max="500" value={preferences.targetCols} onChange={(event) => onChange({ targetCols: clampGridValue(Number(event.target.value), preferences.targetCols) })} /></label><label>Target rows<input type="number" min="2" max="500" value={preferences.targetRows} onChange={(event) => onChange({ targetRows: clampGridValue(Number(event.target.value), preferences.targetRows) })} /></label></div><label className="font-size-control">Font size <strong>{preferences.fontSize} px</strong><input type="range" min={MIN_TERMINAL_FONT_SIZE} max={MAX_TERMINAL_FONT_SIZE} value={preferences.fontSize} onChange={(event) => onChange({ fontSize: clampFontSize(Number(event.target.value)), mode: "custom" })} /></label>{preferences.virtualResolution === "custom" && <div className="display-grid-inputs"><label>Virtual width<input type="number" min="320" max="7680" value={preferences.virtualWidth} onChange={(event) => updateVirtualDimension("virtualWidth", Number(event.target.value))} /></label><label>Virtual height<input type="number" min="320" max="7680" value={preferences.virtualHeight} onChange={(event) => updateVirtualDimension("virtualHeight", Number(event.target.value))} /></label></div>}<label className="mobile-control-field"><span>Custom aspect</span><select value={preferences.aspect} onChange={(event) => onChange({ aspect: event.target.value as AspectPreset })}><option value="custom">Use custom ratio</option><option value="auto">Auto</option></select></label><label><input type="checkbox" checked={preferences.functionKeys} onChange={(event) => onChange({ functionKeys: event.target.checked })} /> Show F-key group</label></div></details>
+    <div className="mobile-display-actions"><button type="button" className="secondary-button" onClick={onReset}>Reset</button><button type="button" className="new-button" onClick={onDone}>Done</button></div>
+  </div>;
+}
+
 export function App() {
   const [authenticated, setAuthenticated] = useState<boolean | null>(null);
   const [token, setToken] = useState("");
@@ -157,6 +198,7 @@ export function App() {
   const [notice, setNotice] = useState("");
   const [dependencyError, setDependencyError] = useState("");
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [mobileSheet, setMobileSheet] = useState<MobileSheet | null>(null);
   const [autoOpenWeb, setAutoOpenWeb] = useState(() => storedBoolean("controlweb.auto_open_web", true));
   const [openLocallyOnCreate, setOpenLocallyOnCreate] = useState(true);
   const [directoryMode, setDirectoryMode] = useState(() => localStorage.getItem("controlweb.directory_mode") ?? "home");
@@ -213,6 +255,19 @@ export function App() {
   const selectDisplayPreset = (preset: DisplayPreset) => {
     const selected = DISPLAY_PRESETS[preset];
     updateDisplayPreferences({ mode: "preset", preset, targetCols: selected.cols, targetRows: selected.rows, fontSize: selected.fontSize });
+  };
+
+  const selectMobileDensityPreset = (preset: MobileDensityPreset) => {
+    const resolutionId = preset === "dense" ? "1920x1200" : preset === "ultra" ? "2560x1440" : "auto";
+    const resolution = VIRTUAL_RESOLUTION_PRESETS.find((item) => item.id === resolutionId);
+    if (preset === "desktop") {
+      const desktopResolution = VIRTUAL_RESOLUTION_PRESETS.find((item) => item.id === "1920x1080");
+      updateDisplayPreferences({ mode: "custom", preset: "balanced", aspect: "16:9", targetCols: 120, targetRows: 36, fontSize: 11, virtualResolution: "1920x1080", scale: 90, ...(desktopResolution && "width" in desktopResolution ? { virtualWidth: desktopResolution.width, virtualHeight: desktopResolution.height } : {}) });
+      return;
+    }
+    const displayPreset: DisplayPreset = preset === "readable" ? "compact" : preset === "ultra" ? "very-dense" : preset;
+    const selected = DISPLAY_PRESETS[displayPreset];
+    updateDisplayPreferences({ mode: "preset", preset: displayPreset, aspect: "auto", targetCols: selected.cols, targetRows: selected.rows, fontSize: selected.fontSize, virtualResolution: preset === "dense" || preset === "ultra" ? preset === "dense" ? "1920x1200" : "2560x1440" : "auto", scale: preset === "dense" ? 80 : preset === "ultra" ? 70 : 100, ...(resolution && "width" in resolution ? { virtualWidth: resolution.width, virtualHeight: resolution.height } : {}) });
   };
 
   const defaultDirectory = () => {
@@ -340,6 +395,9 @@ export function App() {
   }
 
   const selected = sessions.find((session) => session.id === selectedId);
+  const selectSession = (id: string) => { setSelectedId(id); setMobileSheet(null); };
+  const sessionList = <div className="session-list"><div className="session-group-label">ATTACHABLE</div>{sessions.map((session) => <button key={session.id} className={`session-item ${session.id === selectedId ? "selected" : ""}`} onClick={() => selectSession(session.id)}><span className={`status-dot ${session.status === "attached" ? "online" : ""}`} /><span className="session-copy"><strong>{session.name}</strong><small>{session.managed ? "Managed tmux" : "External tmux"} · {session.cwd}</small></span><span className="session-state">{session.managed ? "Managed" : "External"}</span></button>)}{sessions.length === 0 && <div className="empty">{dependencyError || <>No tmux sessions found.<br />Create one to get started.</>}</div>}{localTerminals.length > 0 && <><div className="session-group-label">LOCAL TERMINALS</div>{localTerminals.map((terminal) => <LocalTerminalItem key={terminal.id} terminal={terminal} onFocus={() => void focusLocalTerminal(terminal)} onReopen={() => void reopenLocalTerminal(terminal)} />)}</>}</div>;
+  const mobileSettings = <section className="mobile-settings-content"><div className="settings-section"><div className="section-kicker">Session behavior</div><label><input type="checkbox" checked={autoOpenWeb} onChange={(event) => setAutoOpenWeb(event.target.checked)} /> Auto-open new terminal in web</label><label><input type="checkbox" checked={openLocallyOnCreate} onChange={(event) => void updateOpenLocallyOnCreate(event.target.checked)} /> Open locally when creating</label><label className="mobile-control-field"><span>Default initial directory</span><select value={directoryMode} onChange={(event) => setDirectoryMode(event.target.value)}><option value="home">Home</option><option value="last">Last used directory</option><option value="custom">Custom path</option></select></label>{directoryMode === "custom" && <input value={customDirectory} onChange={(event) => setCustomDirectory(event.target.value)} placeholder="/home/minh" />}</div><div className="settings-section"><div className="section-kicker">Security</div><form onSubmit={(event) => void changePassword(event)}><h3>Change password</h3><input type="password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} placeholder="Current password" autoComplete="current-password" /><input type="password" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} placeholder="New password" autoComplete="new-password" /><button type="submit" className="secondary-button">Update password</button>{passwordMessage && <div className="muted">{passwordMessage}</div>}</form></div><button className="secondary-button" onClick={() => void createSession(true)}>New Terminal…</button><p className="muted">Display controls are available directly from the Display button.</p></section>;
   return <main className="app-shell">
     <aside className="sidebar">
       <div className="sidebar-head">
@@ -347,12 +405,7 @@ export function App() {
         <button className="new-button" onClick={() => void createSession()}>+ New Terminal</button>
         <button className="secondary-button" onClick={() => void createSession(true)}>New Terminal…</button>
       </div>
-      <div className="session-list">
-        <div className="session-group-label">ATTACHABLE</div>
-        {sessions.map((session) => <button key={session.id} className={`session-item ${session.id === selectedId ? "selected" : ""}`} onClick={() => setSelectedId(session.id)}><span className={`status-dot ${session.status === "attached" ? "online" : ""}`} /><span className="session-copy"><strong>{session.name}</strong><small>{session.managed ? "Managed tmux" : "External tmux"} · {session.cwd}</small></span><span className="session-state">{session.managed ? "Managed" : "External"}</span></button>)}
-        {sessions.length === 0 && <div className="empty">{dependencyError || <>No tmux sessions found.<br />Create one to get started.</>}</div>}
-        {localTerminals.length > 0 && <><div className="session-group-label">LOCAL TERMINALS</div>{localTerminals.map((terminal) => <LocalTerminalItem key={terminal.id} terminal={terminal} onFocus={() => void focusLocalTerminal(terminal)} onReopen={() => void reopenLocalTerminal(terminal)} />)}</>}
-      </div>
+      {sessionList}
       <button className="settings-button" onClick={() => setSettingsOpen((open) => !open)}>Settings</button>
       {settingsOpen && <section className="settings-panel">
         <h2>Settings</h2>
@@ -367,7 +420,8 @@ export function App() {
       </section>}
     </aside>
     <section className="workspace">
-      {selected ? <><header className="workspace-head"><div><h1>{selected.name}</h1><div className="session-meta">{selected.shell} · {selected.cwd} · {selected.managed ? "Managed" : "External"}</div></div><div className="workspace-actions"><button onClick={() => void openLocal(selected)}>Open locally</button>{selected.managed ? <><button onClick={() => void renameSession(selected)}>Rename</button><button className="danger" onClick={() => void killSession(selected)}>Terminate</button></> : <button onClick={() => void importSession(selected)}>Import / Manage</button>}</div></header><TerminalView key={selected.id} session={selected} onError={setError} onConnected={refreshSelected} displayPreferences={displayPreferences} onActualSize={setActualTerminalSize} /></> : <div className="welcome"><div className="brand">CONTROLWEB</div><h1>Your terminals, wherever you are.</h1><p>Create a persistent host terminal to begin.</p><button className="new-button" onClick={() => void createSession()}>+ New Terminal</button></div>}
+      {selected ? <><header className="workspace-head"><div className="workspace-title"><div className="mobile-brand">CONTROLWEB</div><h1>{selected.name}</h1><div className="session-meta">{selected.managed ? "Managed" : "External"} · {selected.cwd}</div></div><div className="mobile-header-actions"><span className={`status-dot ${selected.status === "attached" ? "online" : ""}`} /><button type="button" className="icon-button" onClick={() => setMobileSheet("more")} aria-label="More session actions">⋮</button></div><div className="workspace-actions"><button onClick={() => void openLocal(selected)}>Open locally</button>{selected.managed ? <><button onClick={() => void renameSession(selected)}>Rename</button><button className="danger" onClick={() => void killSession(selected)}>Terminate</button></> : <button onClick={() => void importSession(selected)}>Import / Manage</button>}</div></header><TerminalView key={selected.id} session={selected} onError={setError} onConnected={refreshSelected} displayPreferences={displayPreferences} onActualSize={setActualTerminalSize} onOpenSessions={() => setMobileSheet("sessions")} onOpenDisplay={() => setMobileSheet("display")} onOpenSettings={() => setMobileSheet("settings")} onOpenMore={() => setMobileSheet("more")} /></> : <div className="welcome"><div className="brand">CONTROLWEB</div><h1>Your terminals, wherever you are.</h1><p>Create a persistent host terminal to begin.</p><button className="new-button" onClick={() => void createSession()}>+ New Terminal</button></div>}
+      {mobileSheet && selected && <div className="mobile-sheet-layer"><button type="button" className="mobile-sheet-backdrop" onClick={() => setMobileSheet(null)} aria-label="Close panel" /><section className={`mobile-sheet ${mobileSheet}-sheet`}><div className="sheet-grabber" /><div className="sheet-header"><div><div className="brand">CONTROLWEB</div><h2>{mobileSheet === "display" ? "Terminal Display" : mobileSheet === "sessions" ? "Sessions" : mobileSheet === "settings" ? "Settings" : "Session actions"}</h2></div><button type="button" className="icon-button" onClick={() => setMobileSheet(null)} aria-label="Close panel">×</button></div>{mobileSheet === "display" && <MobileDisplayControls preferences={displayPreferences} actualSize={actualTerminalSize} onChange={updateDisplayPreferences} onPreset={selectMobileDensityPreset} onReset={() => setDisplayPreferences(DEFAULT_TERMINAL_DISPLAY)} onDone={() => setMobileSheet(null)} />}{mobileSheet === "sessions" && <><button className="new-button" onClick={() => void createSession()}>+ New Terminal</button>{sessionList}</>}{mobileSheet === "settings" && mobileSettings}{mobileSheet === "more" && <div className="mobile-more-actions"><button type="button" onClick={() => { setMobileSheet(null); void openLocal(selected); }}>Open locally</button>{selected.managed ? <><button type="button" onClick={() => { setMobileSheet(null); void renameSession(selected); }}>Rename</button><button type="button" className="danger" onClick={() => { setMobileSheet(null); void killSession(selected); }}>Terminate</button></> : <button type="button" onClick={() => { setMobileSheet(null); void importSession(selected); }}>Import / Manage</button>}<button type="button" onClick={() => setMobileSheet("settings")}>Settings</button></div>}</section></div>}
       {notice && <div className="toast notice">{notice}</div>}{error && <div className="toast error">{error}</div>}
     </section>
   </main>;
@@ -377,7 +431,7 @@ function LocalTerminalItem({ terminal, onFocus, onReopen }: { terminal: LocalTer
   return <div className="session-item local-only"><span className="status-dot" /><span className="session-copy"><strong>{terminal.title}</strong><small>{terminal.emulator} · {terminal.command} · {terminal.tty} · {terminal.cwd}</small><span className="local-actions"><button type="button" onClick={onFocus} disabled={terminal.window_id === undefined}>Focus</button><button type="button" onClick={onReopen}>Reopen as managed</button></span></span><span className="session-state">Local only</span></div>;
 }
 
-function TerminalView({ session, onError, onConnected, displayPreferences, onActualSize }: { session: Session; onError: (message: string) => void; onConnected: () => void; displayPreferences: TerminalDisplayPreferences; onActualSize: (size: TerminalSize) => void }) {
+function TerminalView({ session, onError, onConnected, displayPreferences, onActualSize, onOpenSessions, onOpenDisplay, onOpenSettings, onOpenMore }: { session: Session; onError: (message: string) => void; onConnected: () => void; displayPreferences: TerminalDisplayPreferences; onActualSize: (size: TerminalSize) => void; onOpenSessions: () => void; onOpenDisplay: () => void; onOpenSettings: () => void; onOpenMore: () => void }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const terminalRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -387,11 +441,14 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
   const [connected, setConnected] = useState(false);
   const [atLatest, setAtLatest] = useState(true);
   const [hasSelection, setHasSelection] = useState(false);
+  const [mobileKeysExpanded, setMobileKeysExpanded] = useState(() => storedBoolean(MOBILE_KEYS_STORAGE_KEY, false));
+  const [mobileKeyGroup, setMobileKeyGroup] = useState<MobileKeyGroup>("basic");
 
   useEffect(() => {
     displayPreferencesRef.current = displayPreferences;
     if (!document.hidden) displayResizeRef.current?.();
   }, [displayPreferences]);
+  useEffect(() => { localStorage.setItem(MOBILE_KEYS_STORAGE_KEY, String(mobileKeysExpanded)); }, [mobileKeysExpanded]);
 
   const send = useCallback((message: object) => {
     if (socketRef.current?.readyState === WebSocket.OPEN) socketRef.current.send(JSON.stringify(message));
@@ -665,11 +722,19 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
   const jumpToLatest = () => { terminalRef.current?.scrollToBottom(); terminalRef.current?.focus(); };
   const paste = async () => { try { const text = await navigator.clipboard.readText(); send({ type: "input", data: encode(text) }); terminalRef.current?.focus(); } catch { onError("Clipboard permission was denied"); } };
   const copySelection = async () => { const selection = terminalRef.current?.getSelection() ?? ""; if (!selection) return; try { await navigator.clipboard.writeText(selection); } catch { onError("Clipboard permission was denied"); } };
+  const mobileKeyButtons = mobileKeyGroup === "basic"
+    ? <>{control("Esc", "\x1b")}{control("Ctrl", "\x03")}{control("Alt", "\x1b")}{control("Tab", "\t")}{control("↑", "\x1b[A")}{control("↓", "\x1b[B")}{control("←", "\x1b[D")}{control("→", "\x1b[C")}</>
+    : mobileKeyGroup === "function"
+      ? <>{FUNCTION_KEYS.map(([label, value]) => control(label, value))}</>
+      : mobileKeyGroup === "ctrl"
+        ? <>{control("Ctrl+C", "\x03")}{control("Ctrl+D", "\x04")}{control("Ctrl+L", "\x0c")}{control("Ctrl+Z", "\x1a")}</>
+        : <>{control("Home", "\x1b[H")}{control("End", "\x1b[F")}{control("PgUp", "\x1b[5~")}{control("PgDn", "\x1b[6~")}<button type="button" onClick={jumpToLatest}>Latest</button></>;
   return <div className="terminal-pane">
     <div className="terminal-status"><span className={`status-dot ${connected ? "online" : "offline"}`} />{connected ? "Connected" : "Connecting…"}{!atLatest && <button type="button" className="latest-button" onClick={jumpToLatest}>Jump to latest</button>}</div>
     <div className="terminal-container" ref={containerRef} />
-    <div className="terminal-toolbar">{control("Esc", "\x1b")}{control("Ctrl", "\x03")}{control("Alt", "\x1b")}{control("Tab", "\t")}{control("↑", "\x1b[A")}{control("↓", "\x1b[B")}{control("←", "\x1b[D")}{control("→", "\x1b[C")}</div>
-    {displayPreferences.functionKeys && <div className="terminal-toolbar function-keys">{FUNCTION_KEYS.map(([label, value]) => control(label, value))}</div>}
-    <div className="terminal-toolbar secondary">{hasSelection && <button type="button" onClick={() => void copySelection()}>Copy selection</button>}{control("Ctrl+C", "\x03")}{control("Ctrl+D", "\x04")}{control("Ctrl+L", "\x0c")}{control("Ctrl+Z", "\x1a")}{control("Home", "\x1b[H")}{control("End", "\x1b[F")}{control("PgUp", "\x1b[5~")}{control("PgDn", "\x1b[6~")}<button type="button" onClick={() => scrollPage(-1)}>Scroll up</button><button type="button" onClick={() => scrollPage(1)}>Scroll down</button><button type="button" onClick={jumpToLatest}>Latest</button><button type="button" onClick={() => void paste()}>Paste clipboard</button></div>
+    <div className="terminal-toolbar desktop-terminal-controls">{control("Esc", "\x1b")}{control("Ctrl", "\x03")}{control("Alt", "\x1b")}{control("Tab", "\t")}{control("↑", "\x1b[A")}{control("↓", "\x1b[B")}{control("←", "\x1b[D")}{control("→", "\x1b[C")}</div>
+    {displayPreferences.functionKeys && <div className="terminal-toolbar function-keys desktop-terminal-controls">{FUNCTION_KEYS.map(([label, value]) => control(label, value))}</div>}
+    <div className="terminal-toolbar secondary desktop-terminal-controls">{hasSelection && <button type="button" onClick={() => void copySelection()}>Copy selection</button>}{control("Ctrl+C", "\x03")}{control("Ctrl+D", "\x04")}{control("Ctrl+L", "\x0c")}{control("Ctrl+Z", "\x1a")}{control("Home", "\x1b[H")}{control("End", "\x1b[F")}{control("PgUp", "\x1b[5~")}{control("PgDn", "\x1b[6~")}<button type="button" onClick={() => scrollPage(-1)}>Scroll up</button><button type="button" onClick={() => scrollPage(1)}>Scroll down</button><button type="button" onClick={jumpToLatest}>Latest</button><button type="button" onClick={() => void paste()}>Paste clipboard</button></div>
+    <div className="mobile-key-area"><div className={`mobile-key-panel ${mobileKeysExpanded ? "expanded" : ""}`}>{mobileKeysExpanded && <><div className="mobile-key-tabs"><button type="button" className={mobileKeyGroup === "basic" ? "selected" : ""} onClick={() => setMobileKeyGroup("basic")}>Basic</button>{displayPreferences.functionKeys && <button type="button" className={mobileKeyGroup === "function" ? "selected" : ""} onClick={() => setMobileKeyGroup("function")}>F1–12</button>}<button type="button" className={mobileKeyGroup === "ctrl" ? "selected" : ""} onClick={() => setMobileKeyGroup("ctrl")}>Ctrl</button><button type="button" className={mobileKeyGroup === "navigation" ? "selected" : ""} onClick={() => setMobileKeyGroup("navigation")}>Nav</button></div><div className="terminal-toolbar mobile-key-buttons">{hasSelection && <button type="button" onClick={() => void copySelection()}>Copy</button>}{mobileKeyButtons}<button type="button" onClick={() => void paste()}>Paste</button></div></>}</div><nav className="mobile-bottom-nav"><button type="button" onClick={onOpenSessions}><span>☰</span>Sessions</button><button type="button" className="mobile-display-button" onClick={onOpenDisplay}><span>▣</span>Display</button><button type="button" className={mobileKeysExpanded ? "active" : ""} onClick={() => setMobileKeysExpanded((expanded) => !expanded)}><span>⌨</span>Keys</button><button type="button" onClick={onOpenMore}><span>⋮</span>More</button></nav></div>
   </div>;
 }
