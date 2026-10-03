@@ -18,6 +18,7 @@ test:
 	npm --prefix web run typecheck
 	npm --prefix web run build
 	node --experimental-strip-types scripts/test-terminal-display.mjs
+	node --experimental-strip-types scripts/test-mobile-input.mjs
 
 test-pty:
 	./scripts/test-pty

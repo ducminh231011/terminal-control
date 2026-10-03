@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import { FitAddon } from "@xterm/addon-fit";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
+import { configureTerminalTextarea } from "./mobileInput";
+import { getVisualViewportMetrics } from "./mobileViewport";
 import {
   DEFAULT_TERMINAL_DISPLAY,
   DISPLAY_PRESETS,
@@ -208,6 +210,33 @@ export function App() {
   const [passwordMessage, setPasswordMessage] = useState("");
   const [displayPreferences, setDisplayPreferences] = useState<TerminalDisplayPreferences>(storedDisplayPreferences);
   const [actualTerminalSize, setActualTerminalSize] = useState<TerminalSize | null>(null);
+
+  useEffect(() => {
+    const root = document.documentElement;
+    const viewport = window.visualViewport;
+    const updateViewport = () => {
+      const metrics = getVisualViewportMetrics(viewport, window.innerWidth, window.innerHeight);
+      root.style.setProperty("--controlweb-visual-height", `${metrics.height}px`);
+      root.style.setProperty("--controlweb-visual-width", `${metrics.width}px`);
+      root.style.setProperty("--controlweb-visual-offset-top", `${metrics.offsetTop}px`);
+      root.style.setProperty("--controlweb-visual-bottom", `${metrics.bottom}px`);
+    };
+    updateViewport();
+    viewport?.addEventListener("resize", updateViewport);
+    viewport?.addEventListener("scroll", updateViewport, { passive: true });
+    window.addEventListener("resize", updateViewport);
+    window.addEventListener("orientationchange", updateViewport);
+    return () => {
+      viewport?.removeEventListener("resize", updateViewport);
+      viewport?.removeEventListener("scroll", updateViewport);
+      window.removeEventListener("resize", updateViewport);
+      window.removeEventListener("orientationchange", updateViewport);
+      root.style.removeProperty("--controlweb-visual-height");
+      root.style.removeProperty("--controlweb-visual-width");
+      root.style.removeProperty("--controlweb-visual-offset-top");
+      root.style.removeProperty("--controlweb-visual-bottom");
+    };
+  }, []);
 
   const refresh = useCallback(async (preferredId?: string) => {
     try {
@@ -462,6 +491,9 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
     terminal.open(containerRef.current);
     terminalRef.current = terminal;
     fitRef.current = fit;
+    const cleanupTerminalTextarea = terminal.textarea
+      ? configureTerminalTextarea(terminal.textarea, Boolean(terminal.options.screenReaderMode))
+      : () => undefined;
     let disposed = false;
     let retryTimer: number | undefined;
     let resizeTimer: number | undefined;
@@ -677,6 +709,7 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
     };
     const touchOptions: AddEventListenerOptions = { passive: false };
     window.visualViewport?.addEventListener("resize", onViewportResize);
+    window.visualViewport?.addEventListener("scroll", onViewportResize, { passive: true });
     window.addEventListener("resize", onViewportResize);
     window.addEventListener("orientationchange", onViewportResize);
     window.addEventListener("focus", onWindowFocus);
@@ -696,6 +729,7 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
       if (resizeFrame !== undefined) window.cancelAnimationFrame(resizeFrame);
       observer.disconnect();
       window.visualViewport?.removeEventListener("resize", onViewportResize);
+      window.visualViewport?.removeEventListener("scroll", onViewportResize);
       window.removeEventListener("resize", onViewportResize);
       window.removeEventListener("orientationchange", onViewportResize);
       window.removeEventListener("focus", onWindowFocus);
@@ -709,6 +743,7 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
       dataDisposable.dispose();
       scrollDisposable.dispose();
       selectionDisposable.dispose();
+      cleanupTerminalTextarea();
       socketRef.current?.close();
       terminal.dispose();
       terminalRef.current = null;
