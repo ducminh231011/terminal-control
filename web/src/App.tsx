@@ -4,6 +4,7 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { configureTerminalTextarea } from "./mobileInput";
 import { getVisualViewportMetrics } from "./mobileViewport";
+import { isCtrlBackspace, sendBackwardWordDelete } from "./terminalKeyboard";
 import {
   DEFAULT_TERMINAL_DISPLAY,
   DISPLAY_PRESETS,
@@ -680,6 +681,12 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
         if (!terminal.hasSelection()) followOutput = isAtLatest();
       }, 0);
     };
+    const onContainerKeyDown = (event: KeyboardEvent) => {
+      if (!isCtrlBackspace(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      sendBackwardWordDelete((data) => terminal.input(data));
+    };
     const onTouchStart = (event: TouchEvent) => {
       if (event.touches.length !== 1) {
         touchY = undefined;
@@ -716,6 +723,7 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
     document.addEventListener("visibilitychange", onVisibilityChange);
     containerRef.current.addEventListener("mousedown", onMouseDown);
     document.addEventListener("mouseup", onMouseUp);
+    containerRef.current.addEventListener("keydown", onContainerKeyDown, true);
     containerRef.current.addEventListener("touchstart", onTouchStart, touchOptions);
     containerRef.current.addEventListener("touchmove", onTouchMove, touchOptions);
     containerRef.current.addEventListener("touchend", onTouchEnd, touchOptions);
@@ -736,6 +744,7 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
       document.removeEventListener("visibilitychange", onVisibilityChange);
       containerRef.current?.removeEventListener("mousedown", onMouseDown);
       document.removeEventListener("mouseup", onMouseUp);
+      containerRef.current?.removeEventListener("keydown", onContainerKeyDown, true);
       containerRef.current?.removeEventListener("touchstart", onTouchStart, touchOptions);
       containerRef.current?.removeEventListener("touchmove", onTouchMove, touchOptions);
       containerRef.current?.removeEventListener("touchend", onTouchEnd, touchOptions);
@@ -752,7 +761,9 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
     };
   }, [onConnected, onError, send, session.id]);
 
-  const control = (label: string, value: string) => <button type="button" onClick={() => { send({ type: "input", data: encode(value) }); terminalRef.current?.focus(); }}>{label}</button>;
+  const sendInput = (value: string) => { send({ type: "input", data: encode(value) }); terminalRef.current?.focus(); };
+  const control = (label: string, value: string) => <button type="button" onClick={() => sendInput(value)}>{label}</button>;
+  const backwardWordDeleteControl = <button type="button" onClick={() => sendBackwardWordDelete(sendInput)}>Ctrl+Bksp</button>;
   const scrollPage = (pages: number) => { terminalRef.current?.scrollPages(pages); terminalRef.current?.focus(); };
   const jumpToLatest = () => { terminalRef.current?.scrollToBottom(); terminalRef.current?.focus(); };
   const paste = async () => { try { const text = await navigator.clipboard.readText(); send({ type: "input", data: encode(text) }); terminalRef.current?.focus(); } catch { onError("Clipboard permission was denied"); } };
@@ -762,7 +773,7 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
     : mobileKeyGroup === "function"
       ? <>{FUNCTION_KEYS.map(([label, value]) => control(label, value))}</>
       : mobileKeyGroup === "ctrl"
-        ? <>{control("Ctrl+C", "\x03")}{control("Ctrl+D", "\x04")}{control("Ctrl+L", "\x0c")}{control("Ctrl+Z", "\x1a")}</>
+        ? <>{control("Ctrl+C", "\x03")}{control("Ctrl+D", "\x04")}{control("Ctrl+L", "\x0c")}{control("Ctrl+Z", "\x1a")}{backwardWordDeleteControl}</>
         : <>{control("Home", "\x1b[H")}{control("End", "\x1b[F")}{control("PgUp", "\x1b[5~")}{control("PgDn", "\x1b[6~")}<button type="button" onClick={jumpToLatest}>Latest</button></>;
   return <div className="terminal-pane">
     <div className="terminal-status"><span className={`status-dot ${connected ? "online" : "offline"}`} />{connected ? "Connected" : "Connecting…"}{!atLatest && <button type="button" className="latest-button" onClick={jumpToLatest}>Jump to latest</button>}</div>
