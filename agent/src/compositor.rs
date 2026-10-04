@@ -4,6 +4,9 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+// tmux normalizes Kitty's modified Backspace, so send Fish's existing word-delete sequence first.
+const KITTY_CTRL_BACKSPACE_OVERRIDE: &str = "map=ctrl+backspace send_text all \\e\\x7f";
+
 #[derive(Debug, Clone, Copy)]
 pub enum CompositorAdapter {
     Niri,
@@ -137,7 +140,11 @@ fn terminal_command(
     };
     match name {
         "kitty" => {
-            let mut args = vec!["--".to_owned()];
+            let mut args = vec![
+                "-o".to_owned(),
+                KITTY_CTRL_BACKSPACE_OVERRIDE.to_owned(),
+                "--".to_owned(),
+            ];
             args.extend(tmux_args());
             (path.to_owned(), args)
         }
@@ -167,5 +174,36 @@ fn terminal_command(
             (path.to_owned(), args)
         }
         _ => (path.to_owned(), tmux_args()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::terminal_command;
+
+    #[test]
+    fn kitty_launcher_maps_ctrl_backspace_before_tmux() {
+        let (program, args) = terminal_command(
+            "/usr/bin/kitty",
+            "webterm-test",
+            "/usr/bin/tmux",
+            Some("controlweb"),
+        );
+
+        assert_eq!(program, "/usr/bin/kitty");
+        assert_eq!(
+            args,
+            vec![
+                "-o",
+                "map=ctrl+backspace send_text all \\e\\x7f",
+                "--",
+                "/usr/bin/tmux",
+                "-L",
+                "controlweb",
+                "attach-session",
+                "-t",
+                "webterm-test",
+            ],
+        );
     }
 }
