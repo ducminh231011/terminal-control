@@ -58,6 +58,11 @@ pub enum AttachInput {
         #[serde(default)]
         active: bool,
     },
+    Capture {
+        start: i32,
+        end: Option<i32>,
+    },
+    Refresh,
     Detach,
 }
 
@@ -66,6 +71,7 @@ pub enum AttachInput {
 pub enum AttachOutput {
     Attached { session: SessionMetadata },
     Data { data: String },
+    Captured { data: String, done: bool },
     Exited,
 }
 

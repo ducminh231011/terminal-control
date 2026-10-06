@@ -44,6 +44,7 @@ type AgentResponse<T> = {
 type AgentOutput =
   | { type: "attached"; session: Session }
   | { type: "data"; data: string }
+  | { type: "captured"; data: string; done: boolean }
   | { type: "exited" }
   | { type: "error"; message: string; code?: string };
 

@@ -286,7 +286,7 @@ webSockets.on("connection", (webSocket: WebSocket, _request: http.IncomingMessag
   let opened = false;
   webSocket.on("message", (raw) => {
     try {
-      const message = JSON.parse(raw.toString()) as { type: string; cols?: number; rows?: number; data?: string; active?: boolean };
+      const message = JSON.parse(raw.toString()) as { type: string; cols?: number; rows?: number; data?: string; active?: boolean; start?: number; end?: number };
       if (!opened) {
         if (message.type !== "open") throw new Error("First terminal frame must be open");
         const cols = Math.max(2, Math.min(500, Number(message.cols ?? 120)));
@@ -305,6 +305,8 @@ webSockets.on("connection", (webSocket: WebSocket, _request: http.IncomingMessag
       }
       if (message.type === "input" && typeof message.data === "string") bridge?.send({ type: "input", data: message.data });
       else if (message.type === "resize") bridge?.send({ type: "resize", cols: message.cols, rows: message.rows, active: message.active === true });
+      else if (message.type === "capture") bridge?.send({ type: "capture", start: Math.max(-10000, Math.min(0, Math.trunc(message.start ?? -10000))), end: null });
+      else if (message.type === "refresh") bridge?.send({ type: "refresh" });
     } catch (error) {
       if (webSocket.readyState === WebSocket.OPEN) webSocket.send(JSON.stringify({ type: "error", message: error instanceof Error ? error.message : "Invalid terminal frame" }));
     }

@@ -499,6 +499,25 @@ impl SessionManager {
                                 }
                             }
                         }
+                        AttachInput::Capture { start, end } => {
+                            let captured = capture_tmux_pane(
+                                &self.tmux_bin,
+                                session.tmux_socket.as_deref(),
+                                &session.tmux_session,
+                                start,
+                                end,
+                            )?;
+                            write_capture_frames(writer, captured).await?;
+                        }
+                        AttachInput::Refresh => {
+                            if let Some(client_pid) = client_pid {
+                                refresh_tmux_client(
+                                    &self.tmux_bin,
+                                    session.tmux_socket.as_deref(),
+                                    client_pid,
+                                );
+                            }
+                        }
                         AttachInput::Detach => break,
                     }
                 }
@@ -684,8 +703,79 @@ fn configure_managed_session(tmux_bin: &str, socket: Option<&str>, session: &str
     let mut mouse = std::process::Command::new(tmux_bin);
     add_socket_arg(&mut mouse, socket);
     let _ = mouse
-        .args(["set-option", "-t", session, "mouse", "on"])
+        .args(["set-option", "-t", session, "mouse", "off"])
         .status();
+}
+
+async fn write_capture_frames<W: AsyncWrite + Unpin>(
+    writer: &mut W,
+    captured: String,
+) -> Result<()> {
+    const CHUNK_SIZE: usize = 24 * 1024;
+    let mut chunk = String::with_capacity(CHUNK_SIZE);
+    for character in captured.chars() {
+        chunk.push(character);
+        if chunk.len() >= CHUNK_SIZE {
+            write_frame(
+                writer,
+                &AttachOutput::Captured {
+                    data: chunk,
+                    done: false,
+                },
+            )
+            .await?;
+            chunk = String::with_capacity(CHUNK_SIZE);
+        }
+    }
+    write_frame(
+        writer,
+        &AttachOutput::Captured {
+            data: chunk,
+            done: true,
+        },
+    )
+    .await
+}
+
+fn capture_tmux_pane(
+    tmux_bin: &str,
+    socket: Option<&str>,
+    session: &str,
+    start: i32,
+    end: Option<i32>,
+) -> Result<String> {
+    let mut command = std::process::Command::new(tmux_bin);
+    add_socket_arg(&mut command, socket);
+    let output = command
+        .args([
+            "capture-pane",
+            "-p",
+            "-e",
+            "-S",
+            &start.to_string(),
+            "-E",
+            &end.map_or_else(|| "-".to_owned(), |value| value.to_string()),
+            "-t",
+            session,
+        ])
+        .output()
+        .context("capture tmux pane")?;
+    if !output.status.success() {
+        bail!(
+            "tmux capture-pane failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn refresh_tmux_client(tmux_bin: &str, socket: Option<&str>, client_pid: u32) {
+    let Some(tty) = tmux_client_tty(tmux_bin, socket, client_pid) else {
+        return;
+    };
+    let mut command = std::process::Command::new(tmux_bin);
+    add_socket_arg(&mut command, socket);
+    let _ = command.args(["refresh-client", "-t", &tty]).status();
 }
 
 fn tmux_client_tty(tmux_bin: &str, socket: Option<&str>, client_pid: u32) -> Option<String> {

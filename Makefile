@@ -3,7 +3,7 @@ SHELL := /bin/bash
 PROJECT_DIR := $(abspath .)
 COMPOSE := docker compose --project-name controlweb --env-file .env
 
-.PHONY: setup build test test-pty dev start stop restart status logs doctor install-agent enable-agent uninstall-agent enable-remote disable-remote fmt check
+.PHONY: setup build test test-pty test-browser dev start stop restart status logs doctor install-agent enable-agent uninstall-agent enable-remote disable-remote fmt check
 
 setup:
 	./scripts/setup
@@ -20,9 +20,14 @@ test:
 	node --experimental-strip-types scripts/test-terminal-display.mjs
 	node --experimental-strip-types scripts/test-mobile-input.mjs
 	node --experimental-strip-types scripts/test-ctrl-backspace.mjs
+	node --experimental-strip-types scripts/test-terminal-selection.mjs
+	node --experimental-strip-types scripts/test-terminal-copy.mjs
 
 test-pty:
 	./scripts/test-pty
+
+test-browser:
+	node scripts/test-terminal-browser.mjs
 
 fmt:
 	cargo fmt --manifest-path agent/Cargo.toml -- --check

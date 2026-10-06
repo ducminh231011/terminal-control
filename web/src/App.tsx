@@ -4,7 +4,15 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { configureTerminalTextarea } from "./mobileInput";
 import { getVisualViewportMetrics } from "./mobileViewport";
+import { copyTextToClipboard, isTerminalCopyShortcut } from "./terminalClipboard";
 import { isCtrlBackspace, sendBackwardWordDelete } from "./terminalKeyboard";
+import {
+  createSelectionAutoScroller,
+  getSelectionEdgeScrollAmount,
+  shouldFollowTerminalOutput,
+  transitionSelectionInteraction,
+  type SelectionInteractionState,
+} from "./terminalSelection";
 import {
   DEFAULT_TERMINAL_DISPLAY,
   DISPLAY_PRESETS,
@@ -466,6 +474,7 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
   const terminalRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const socketRef = useRef<WebSocket | null>(null);
+  const historyRefreshRef = useRef<(() => void) | null>(null);
   const displayPreferencesRef = useRef(displayPreferences);
   const displayResizeRef = useRef<(() => void) | null>(null);
   const [connected, setConnected] = useState(false);
@@ -499,6 +508,7 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
     let retryTimer: number | undefined;
     let resizeTimer: number | undefined;
     let resizeFrame: number | undefined;
+    let selectionFinishTimer: number | undefined;
     let pendingActive = false;
     let opened = false;
     let lastSentSize = "";
@@ -510,6 +520,13 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
     let lastAppliedLayout = "";
     let lastObservedContainer = "";
     let selectionInProgress = false;
+    let selectionHasMoved = false;
+    let selectionPointer: { clientX: number; clientY: number; screenX: number; screenY: number; altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean } | undefined;
+    let interactionState: SelectionInteractionState = "LIVE_BOTTOM";
+    let historyView = false;
+    let historyCapturePending = false;
+    let historyCaptureStarted = false;
+    let pendingHistoryScroll = 0;
 
     const applyDisplayPreferences = () => {
       const preferences = displayPreferencesRef.current;
@@ -536,10 +553,25 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
     const syncScrollState = () => {
       const latest = isAtLatest();
       setAtLatest(latest);
-      if (!writingOutput && !selectionInProgress && !terminal.hasSelection()) followOutput = latest;
+      if (!historyView && !writingOutput && !selectionInProgress && !terminal.hasSelection()) {
+        followOutput = latest;
+        interactionState = latest ? "LIVE_BOTTOM" : "SCROLLED_HISTORY";
+      }
     };
 
     const canUseLocalScrollback = () => terminal.modes.mouseTrackingMode === "none" && terminal.buffer.active.type === "normal";
+
+    const requestHistoryCapture = (amount: number) => {
+      if (amount >= 0 || terminal.modes.mouseTrackingMode !== "none" || terminal.buffer.active.type !== "alternate") return false;
+      pendingHistoryScroll += amount;
+      if (historyCapturePending) return true;
+      historyCapturePending = true;
+      historyView = true;
+      followOutput = false;
+      interactionState = transitionSelectionInteraction(interactionState, { type: "wheel", direction: "up" });
+      send({ type: "capture", start: -10000, end: null });
+      return true;
+    };
 
     const currentSize = () => {
       const container = containerRef.current;
@@ -603,18 +635,37 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
       socketRef.current = socket;
       socket.addEventListener("open", () => { setConnected(true); onConnected(); terminal.focus(); scheduleResize(true); });
       socket.addEventListener("message", (event) => {
-        const frame = JSON.parse(event.data) as { type: string; data?: string; message?: string; code?: string };
+        const frame = JSON.parse(event.data) as { type: string; data?: string; done?: boolean; message?: string; code?: string };
         if (frame.type === "attached") {
           followOutput = true;
-          terminal.scrollToBottom();
+          if (!historyView) terminal.scrollToBottom();
           syncScrollState();
         }
+        if (frame.type === "captured") {
+          if (!historyCaptureStarted) {
+            historyCaptureStarted = true;
+            terminal.reset();
+            setHasSelection(false);
+          }
+          terminal.write(frame.data ?? "", () => {
+            if (!frame.done) return;
+            historyCaptureStarted = false;
+            historyCapturePending = false;
+            terminal.scrollToBottom();
+            const amount = pendingHistoryScroll;
+            pendingHistoryScroll = 0;
+            if (amount) terminal.scrollLines(amount);
+            syncScrollState();
+          });
+        }
         if (frame.type === "data" && frame.data) {
-          const shouldFollow = followOutput && !selectionInProgress && !terminal.hasSelection();
+          if (historyView) return;
+          const data = decode(frame.data);
+          const shouldFollow = shouldFollowTerminalOutput(followOutput, selectionInProgress, terminal.hasSelection());
           writingOutput = true;
-          terminal.write(decode(frame.data), () => {
+          terminal.write(data, () => {
             writingOutput = false;
-            if (shouldFollow && followOutput && !selectionInProgress && !terminal.hasSelection()) terminal.scrollToBottom();
+            if (shouldFollow && shouldFollowTerminalOutput(followOutput, selectionInProgress, terminal.hasSelection())) terminal.scrollToBottom();
             syncScrollState();
           });
         }
@@ -635,27 +686,32 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
     const copySelection = async () => {
       const selection = terminal.getSelection();
       if (!selection) return;
-      try {
-        await navigator.clipboard.writeText(selection);
-      } catch {
-        onError("Clipboard permission was denied");
-      }
+      if (!await copyTextToClipboard(selection)) onError("Copy failed; clipboard unavailable");
     };
     terminal.attachCustomKeyEventHandler((event) => {
-      const key = event.key.toLowerCase();
-      const copyShortcut = (event.ctrlKey && event.shiftKey && key === "c") || (event.metaKey && !event.shiftKey && key === "c");
+      const copyShortcut = isTerminalCopyShortcut(event, /Mac/i.test(navigator.platform));
       if (event.type === "keydown" && copyShortcut && terminal.hasSelection()) {
+        interactionState = transitionSelectionInteraction(interactionState, { type: "copy-start" });
         event.preventDefault();
-        void copySelection();
+        void copySelection().finally(() => {
+          interactionState = transitionSelectionInteraction(interactionState, { type: "copy-end", hasSelection: terminal.hasSelection(), atLatest: isAtLatest() });
+        });
         return false;
       }
       return true;
     });
     terminal.attachCustomWheelEventHandler((event) => {
-      if (!canUseLocalScrollback()) return true;
       const unit = event.deltaMode === 1 ? 1 : event.deltaMode === 2 ? terminal.rows : 16;
       const amount = Math.max(1, Math.round(Math.abs(event.deltaY) / unit)) * Math.sign(event.deltaY);
       if (amount === 0) return false;
+      if (!canUseLocalScrollback()) {
+        if (requestHistoryCapture(amount)) {
+          event.preventDefault();
+          return false;
+        }
+        return true;
+      }
+      interactionState = transitionSelectionInteraction(interactionState, { type: "wheel", direction: amount < 0 ? "up" : "down" });
       terminal.scrollLines(amount);
       event.preventDefault();
       return false;
@@ -670,17 +726,100 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
     });
     observer.observe(containerRef.current);
     const onViewportResize = () => scheduleResize(true);
-    const onVisibilityChange = () => { if (!document.hidden) scheduleResize(true); };
+    const onVisibilityChange = () => { if (document.hidden) finishSelection(); else scheduleResize(true); };
     const onWindowFocus = () => scheduleResize(true);
-    const onMouseDown = (event: MouseEvent) => {
-      if (event.button === 0) selectionInProgress = true;
+    const selectionEdgeAmount = (clientY: number) => {
+      const element = terminal.element;
+      if (!element || terminal.rows < 1) return 0;
+      const bounds = element.getBoundingClientRect();
+      if (clientY < bounds.top || clientY > bounds.bottom) return 0;
+      return getSelectionEdgeScrollAmount(clientY, { top: bounds.top, bottom: bounds.bottom }, bounds.height / terminal.rows);
     };
-    const onMouseUp = () => {
-      window.setTimeout(() => {
-        selectionInProgress = false;
-        if (!terminal.hasSelection()) followOutput = isAtLatest();
+    const refreshSelection = () => {
+      const element = terminal.element;
+      const pointer = selectionPointer;
+      if (!element || !pointer) return;
+      element.dispatchEvent(new MouseEvent("mousemove", {
+        bubbles: true,
+        buttons: 1,
+        clientX: pointer.clientX,
+        clientY: pointer.clientY,
+        screenX: pointer.screenX,
+        screenY: pointer.screenY,
+        altKey: pointer.altKey,
+        ctrlKey: pointer.ctrlKey,
+        metaKey: pointer.metaKey,
+        shiftKey: pointer.shiftKey,
+      }));
+    };
+    const selectionAutoScroller = createSelectionAutoScroller({
+      requestAnimationFrame: (callback) => window.requestAnimationFrame(callback),
+      cancelAnimationFrame: (frame) => window.cancelAnimationFrame(frame),
+      scrollLines: (amount) => terminal.scrollLines(amount),
+      refreshSelection,
+      isActive: () => selectionInProgress && selectionHasMoved && canUseLocalScrollback(),
+    });
+    const updateSelectionEdge = (event: MouseEvent) => {
+      if (!selectionInProgress || !selectionHasMoved || !canUseLocalScrollback()) return;
+      selectionPointer = {
+        clientX: event.clientX,
+        clientY: event.clientY,
+        screenX: event.screenX,
+        screenY: event.screenY,
+        altKey: event.altKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+      };
+      const amount = selectionEdgeAmount(event.clientY);
+      interactionState = transitionSelectionInteraction(interactionState, {
+        type: "edge",
+        direction: amount < 0 ? "up" : amount > 0 ? "down" : null,
+      });
+      selectionAutoScroller.setAmount(amount);
+    };
+    const finishSelection = () => {
+      if (!selectionInProgress) {
+        selectionAutoScroller.stop();
+        return;
+      }
+      selectionAutoScroller.stop();
+      selectionInProgress = false;
+      selectionHasMoved = false;
+      selectionPointer = undefined;
+      if (selectionFinishTimer !== undefined) window.clearTimeout(selectionFinishTimer);
+      selectionFinishTimer = window.setTimeout(() => {
+        selectionFinishTimer = undefined;
+        const hasSelection = terminal.hasSelection();
+        interactionState = transitionSelectionInteraction(interactionState, { type: "mouseup", hasSelection, atLatest: isAtLatest() });
+        if (!hasSelection) followOutput = isAtLatest();
       }, 0);
     };
+    const onMouseDown = (event: MouseEvent) => {
+      if (event.button !== 0 || !canUseLocalScrollback()) return;
+      selectionInProgress = true;
+      selectionHasMoved = false;
+      selectionPointer = {
+        clientX: event.clientX,
+        clientY: event.clientY,
+        screenX: event.screenX,
+        screenY: event.screenY,
+        altKey: event.altKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        shiftKey: event.shiftKey,
+      };
+      interactionState = transitionSelectionInteraction(interactionState, { type: "mousedown" });
+    };
+    const onMouseMove = (event: MouseEvent) => {
+      if (!selectionInProgress || !(event.buttons & 1) || !canUseLocalScrollback()) return;
+      selectionHasMoved = true;
+      updateSelectionEdge(event);
+    };
+    const onMouseUp = () => {
+      finishSelection();
+    };
+    const onWindowBlur = () => finishSelection();
     const onContainerKeyDown = (event: KeyboardEvent) => {
       if (!isCtrlBackspace(event)) return;
       event.preventDefault();
@@ -698,7 +837,7 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
       terminal.focus();
     };
     const onTouchMove = (event: TouchEvent) => {
-      if (touchY === undefined || event.touches.length !== 1 || !canUseLocalScrollback()) return;
+      if (touchY === undefined || event.touches.length !== 1) return;
       const currentY = event.touches[0].clientY;
       const delta = currentY - touchY;
       touchY = currentY;
@@ -707,6 +846,10 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
       const lines = Math.trunc(touchRemainder / lineHeight);
       if (lines === 0) return;
       touchRemainder -= lines * lineHeight;
+      if (!canUseLocalScrollback()) {
+        if (lines < 0 && requestHistoryCapture(lines)) event.preventDefault();
+        return;
+      }
       event.preventDefault();
       terminal.scrollLines(lines);
     };
@@ -720,14 +863,33 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
     window.addEventListener("resize", onViewportResize);
     window.addEventListener("orientationchange", onViewportResize);
     window.addEventListener("focus", onWindowFocus);
+    window.addEventListener("blur", onWindowBlur);
     document.addEventListener("visibilitychange", onVisibilityChange);
     containerRef.current.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("mousemove", onMouseMove, true);
     document.addEventListener("mouseup", onMouseUp);
     containerRef.current.addEventListener("keydown", onContainerKeyDown, true);
     containerRef.current.addEventListener("touchstart", onTouchStart, touchOptions);
     containerRef.current.addEventListener("touchmove", onTouchMove, touchOptions);
     containerRef.current.addEventListener("touchend", onTouchEnd, touchOptions);
     containerRef.current.addEventListener("touchcancel", onTouchEnd, touchOptions);
+    historyRefreshRef.current = () => {
+      if (!historyView) {
+        terminal.scrollToBottom();
+        terminal.focus();
+        return;
+      }
+      historyView = false;
+      historyCapturePending = false;
+      historyCaptureStarted = false;
+      pendingHistoryScroll = 0;
+      followOutput = true;
+      interactionState = transitionSelectionInteraction(interactionState, { type: "latest" });
+      terminal.reset();
+      terminal.scrollToBottom();
+      terminal.focus();
+      send({ type: "refresh" });
+    };
     scheduleResize(true);
     document.fonts?.ready.then(() => scheduleResize(true));
     return () => {
@@ -735,14 +897,18 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
       if (retryTimer !== undefined) window.clearTimeout(retryTimer);
       if (resizeTimer !== undefined) window.clearTimeout(resizeTimer);
       if (resizeFrame !== undefined) window.cancelAnimationFrame(resizeFrame);
+      if (selectionFinishTimer !== undefined) window.clearTimeout(selectionFinishTimer);
+      selectionAutoScroller.stop();
       observer.disconnect();
       window.visualViewport?.removeEventListener("resize", onViewportResize);
       window.visualViewport?.removeEventListener("scroll", onViewportResize);
       window.removeEventListener("resize", onViewportResize);
       window.removeEventListener("orientationchange", onViewportResize);
       window.removeEventListener("focus", onWindowFocus);
+      window.removeEventListener("blur", onWindowBlur);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       containerRef.current?.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("mousemove", onMouseMove, true);
       document.removeEventListener("mouseup", onMouseUp);
       containerRef.current?.removeEventListener("keydown", onContainerKeyDown, true);
       containerRef.current?.removeEventListener("touchstart", onTouchStart, touchOptions);
@@ -758,6 +924,7 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
       terminalRef.current = null;
       socketRef.current = null;
       displayResizeRef.current = null;
+      historyRefreshRef.current = null;
     };
   }, [onConnected, onError, send, session.id]);
 
@@ -765,9 +932,9 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
   const control = (label: string, value: string) => <button type="button" onClick={() => sendInput(value)}>{label}</button>;
   const backwardWordDeleteControl = <button type="button" onClick={() => sendBackwardWordDelete(sendInput)}>Ctrl+Bksp</button>;
   const scrollPage = (pages: number) => { terminalRef.current?.scrollPages(pages); terminalRef.current?.focus(); };
-  const jumpToLatest = () => { terminalRef.current?.scrollToBottom(); terminalRef.current?.focus(); };
+  const jumpToLatest = () => { if (historyRefreshRef.current) historyRefreshRef.current(); else { terminalRef.current?.scrollToBottom(); terminalRef.current?.focus(); } };
   const paste = async () => { try { const text = await navigator.clipboard.readText(); send({ type: "input", data: encode(text) }); terminalRef.current?.focus(); } catch { onError("Clipboard permission was denied"); } };
-  const copySelection = async () => { const selection = terminalRef.current?.getSelection() ?? ""; if (!selection) return; try { await navigator.clipboard.writeText(selection); } catch { onError("Clipboard permission was denied"); } };
+  const copySelection = async () => { const selection = terminalRef.current?.getSelection() ?? ""; if (!selection) return; if (!await copyTextToClipboard(selection)) onError("Copy failed; clipboard unavailable"); };
   const mobileKeyButtons = mobileKeyGroup === "basic"
     ? <>{control("Esc", "\x1b")}{control("Ctrl", "\x03")}{control("Alt", "\x1b")}{control("Tab", "\t")}{control("↑", "\x1b[A")}{control("↓", "\x1b[B")}{control("←", "\x1b[D")}{control("→", "\x1b[C")}</>
     : mobileKeyGroup === "function"
