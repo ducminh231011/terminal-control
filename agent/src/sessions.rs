@@ -710,6 +710,40 @@ fn configure_managed_session(tmux_bin: &str, socket: Option<&str>, session: &str
     let _ = mouse
         .args(["set-option", "-t", session, "mouse", "on"])
         .status();
+
+    for table in ["copy-mode", "copy-mode-vi"] {
+        let mut drag_end = std::process::Command::new(tmux_bin);
+        add_socket_arg(&mut drag_end, socket);
+        let _ = drag_end
+            .args([
+                "bind-key",
+                "-T",
+                table,
+                "MouseDragEnd1Pane",
+                "send-keys",
+                "-X",
+                "copy-selection-no-clear",
+                "\\;",
+                "send-keys",
+                "-X",
+                "stop-selection",
+            ])
+            .status();
+
+        let mut mouse_down = std::process::Command::new(tmux_bin);
+        add_socket_arg(&mut mouse_down, socket);
+        let _ = mouse_down
+            .args([
+                "bind-key",
+                "-T",
+                table,
+                "MouseDown1Pane",
+                "send-keys",
+                "-X",
+                "cancel",
+            ])
+            .status();
+    }
 }
 
 async fn write_capture_frames<W: AsyncWrite + Unpin>(

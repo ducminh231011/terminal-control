@@ -299,6 +299,15 @@ function wait(milliseconds) {
   if (Number(managedOptions) < 10000) throw new Error(`managed tmux history-limit is too small: ${managedOptions}`);
   const managedMouse = execFileSync(tmux, ["-L", session.tmux_socket, "show-options", "-t", session.tmux_session, "-v", "mouse"], { encoding: "utf8" }).trim();
   if (managedMouse !== "on") throw new Error(`managed tmux mouse mode is not enabled: ${managedMouse}`);
+  for (const table of ["copy-mode", "copy-mode-vi"]) {
+    const bindings = execFileSync(tmux, ["-L", session.tmux_socket, "list-keys", "-T", table], { encoding: "utf8" });
+    if (!/MouseDragEnd1Pane\s+send-keys\s+-X\s+copy-selection-no-clear\s+\\;\s+send-keys\s+-X\s+stop-selection/.test(bindings)) {
+      throw new Error(`managed tmux ${table} release binding does not preserve selection`);
+    }
+    if (!/MouseDown1Pane\s+send-keys\s+-X\s+cancel/.test(bindings)) {
+      throw new Error(`managed tmux ${table} click binding does not cancel held selection`);
+    }
+  }
   const openSockets = [];
   try {
     await attach(session.id, cookie, "CONTROLWEB_REAL_PTY_OK", session);
