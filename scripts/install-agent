@@ -6,6 +6,9 @@ project_dir=$PWD
 cargo build --manifest-path agent/Cargo.toml --release
 install -Dm755 agent/target/release/controlweb-agent "$HOME/.local/bin/controlweb-agent"
 mkdir -p "$HOME/.config/systemd/user" "$project_dir/.runtime" "$project_dir/.local/state"
+terminfo_dir="$project_dir/.runtime/terminfo"
+mkdir -p "$terminfo_dir"
+tic -x -o "$terminfo_dir" "$project_dir/terminfo/controlweb-web.src"
 tmux_bin="$(./scripts/resolve-tmux || true)"
 if [[ -z "$tmux_bin" || ! -x "$tmux_bin" ]]; then
   echo "A real tmux executable is required. Install tmux or run make setup." >&2

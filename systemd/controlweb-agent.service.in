@@ -11,6 +11,7 @@ Environment=WEBTERM_STATE_DIR=@PROJECT_DIR@/.local/state
 Environment=WEBTERM_TMUX_BIN=@TMUX_BIN@
 Environment=WEBTERM_TMUX_SOCKET=controlweb
 Environment=WEBTERM_TMUX_PREFIX=webterm-
+Environment=WEBTERM_WEB_TERMINFO_DIR=@PROJECT_DIR@/.runtime/terminfo
 Restart=on-failure
 RestartSec=2
 KillMode=process

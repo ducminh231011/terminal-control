@@ -21,6 +21,8 @@ use tokio::task;
 
 const PREFIX: &str = "webterm-";
 const CONTROLWEB_HISTORY_LIMIT: &str = "10000";
+const CONTROLWEB_WEB_TERM: &str = "controlweb-web";
+const CONTROLWEB_WEB_TERMINFO_ENV: &str = "WEBTERM_WEB_TERMINFO_DIR";
 
 #[derive(Debug)]
 pub struct TmuxUnavailable {
@@ -431,7 +433,10 @@ impl SessionManager {
             command.arg(socket);
         }
         command.args(["attach-session", "-t", &session.tmux_session]);
-        command.env("TERM", "xterm-256color");
+        command.env("TERM", CONTROLWEB_WEB_TERM);
+        if let Ok(terminfo_dir) = env::var(CONTROLWEB_WEB_TERMINFO_ENV) {
+            command.env("TERMINFO", terminfo_dir);
+        }
         let mut child = pair.slave.spawn_command(command)?;
         let client_pid = child.process_id();
         drop(pair.slave);
@@ -703,7 +708,7 @@ fn configure_managed_session(tmux_bin: &str, socket: Option<&str>, session: &str
     let mut mouse = std::process::Command::new(tmux_bin);
     add_socket_arg(&mut mouse, socket);
     let _ = mouse
-        .args(["set-option", "-t", session, "mouse", "off"])
+        .args(["set-option", "-t", session, "mouse", "on"])
         .status();
 }
 

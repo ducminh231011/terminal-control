@@ -48,7 +48,20 @@ function request(path, options = {}) {
   });
 }
 
-function attach(sessionId, cookie, marker) {
+async function waitForWebClient(session) {
+  const prefix = session.tmux_socket ? ["-L", session.tmux_socket] : [];
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    const terms = execFileSync(tmux, [...prefix, "list-clients", "-t", session.tmux_session, "-F", "#{client_termname}"], { encoding: "utf8" })
+      .trim()
+      .split("\n")
+      .filter(Boolean);
+    if (terms.includes("controlweb-web")) return;
+    await wait(25);
+  }
+  throw new Error(`web PTY client did not use controlweb-web TERM: ${execFileSync(tmux, [session.tmux_socket ? "-L" : "", session.tmux_socket ?? "", "list-clients"].filter(Boolean), { encoding: "utf8" })}`);
+}
+
+function attach(sessionId, cookie, marker, session) {
   return new Promise((resolve, reject) => {
     const socket = new WebSocket(`${baseUrl.protocol === "https:" ? "wss" : "ws"}://${baseUrl.host}/ws/sessions/${sessionId}`, {
       headers: { Cookie: cookie, Origin: baseUrl.origin },
@@ -73,8 +86,13 @@ function attach(sessionId, cookie, marker) {
         return;
       }
       if (frame.type === "attached") {
-        socket.send(JSON.stringify({ type: "resize", cols: 120, rows: 40 }));
-        socket.send(JSON.stringify({ type: "input", data: Buffer.from(`echo ${marker}\n`).toString("base64") }));
+        Promise.resolve(session ? waitForWebClient(session) : undefined).then(() => {
+          socket.send(JSON.stringify({ type: "resize", cols: 120, rows: 40 }));
+          socket.send(JSON.stringify({ type: "input", data: Buffer.from(`echo ${marker}\n`).toString("base64") }));
+        }).catch((error) => {
+          finish(error);
+          socket.terminate();
+        });
         return;
       }
       if (frame.type !== "data") return;
@@ -265,7 +283,7 @@ function wait(milliseconds) {
     if (rename.status < 400) throw new Error("external session was renamed without import");
     const kill = await request(`/api/sessions/${external.id}`, { method: "DELETE", headers: { Cookie: cookie } });
     if (kill.status < 400) throw new Error("external session was terminated without import");
-    await attach(external.id, cookie, "CONTROLWEB_EXTERNAL_PTY_OK");
+    await attach(external.id, cookie, "CONTROLWEB_EXTERNAL_PTY_OK", external);
   } finally {
     execFileSync(tmux, ["kill-session", "-t", externalName], { stdio: "ignore" });
   }
@@ -280,11 +298,11 @@ function wait(milliseconds) {
   const managedOptions = execFileSync(tmux, ["-L", session.tmux_socket, "show-options", "-t", session.tmux_session, "-v", "history-limit"], { encoding: "utf8" }).trim();
   if (Number(managedOptions) < 10000) throw new Error(`managed tmux history-limit is too small: ${managedOptions}`);
   const managedMouse = execFileSync(tmux, ["-L", session.tmux_socket, "show-options", "-t", session.tmux_session, "-v", "mouse"], { encoding: "utf8" }).trim();
-  if (managedMouse !== "off") throw new Error(`managed tmux mouse mode is not disabled: ${managedMouse}`);
+  if (managedMouse !== "on") throw new Error(`managed tmux mouse mode is not enabled: ${managedMouse}`);
   const openSockets = [];
   try {
-    await attach(session.id, cookie, "CONTROLWEB_REAL_PTY_OK");
-    await attach(session.id, cookie, "CONTROLWEB_REAL_PTY_REATTACH_OK");
+    await attach(session.id, cookie, "CONTROLWEB_REAL_PTY_OK", session);
+    await attach(session.id, cookie, "CONTROLWEB_REAL_PTY_REATTACH_OK", session);
     for (const [label, sequence] of [["F1", "\x1bOP"], ["F2", "\x1bOQ"], ["F5", "\x1b[15~"], ["F10", "\x1b[21~"], ["F12", "\x1b[24~"]]) {
       await captureFunctionKey(session.id, cookie, label, sequence);
     }
