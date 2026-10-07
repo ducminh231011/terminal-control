@@ -39,7 +39,15 @@ const typeText = async (text) => {
   await perform([{ type: "key", id: "keyboard", actions }]);
 };
 const screenText = () => evaluateJson("document.querySelector('.xterm-screen')?.innerText ?? ''");
+const screenRows = () => evaluateJson("(document.querySelector('.xterm-rows')?.innerText ?? '').split('\\n')");
 const selectionNodes = () => evaluateJson("document.querySelectorAll('.xterm-selection').length");
+const selectionState = () => evaluateJson(`(() => {
+  const container = document.querySelector('.terminal-container');
+  return {
+    hasSelection: container?.dataset.hasSelection === 'true',
+    selectionLength: Number(container?.dataset.selectionLength ?? 0),
+  };
+})()`);
 const viewportScrollTop = () => evaluateJson("document.querySelector('.xterm-viewport')?.scrollTop ?? 0");
 const shellQuote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
 const sendExternalInput = (sessionId, text) => new Promise((resolve, reject) => {
@@ -110,10 +118,14 @@ try {
   const historyViewport = await viewportScrollTop();
   assert.notEqual(historyText, bottomText, "wheel did not move the real terminal into history");
   assert.notEqual(historyViewport, bottomViewport, "wheel did not move the actual xterm viewport");
+  const numericHistoryRows = (await screenRows()).filter((row) => /^\s*\d+\s*$/.test(row));
+  assert.ok(numericHistoryRows.length > 5, "history screen did not contain the generated numeric output");
+  assert.ok(numericHistoryRows.every((row) => row === row.trim()), `captured screen lines were horizontally displaced: ${numericHistoryRows.slice(0, 8).join(" | ")}`);
 
   const startX = Math.round(rect.x + rect.width * 0.2);
   const startY = Math.round(rect.y + rect.height * 0.55);
   const topY = Math.round(rect.y + 2);
+  const middleY = Math.round(rect.y + rect.height * 0.5);
   const endX = Math.round(rect.x + rect.width * 0.7);
   await perform([{ type: "pointer", id: "selection-mouse", parameters: { pointerType: "mouse" }, actions: [
     { type: "pointerMove", x: startX, y: startY },
@@ -130,19 +142,39 @@ try {
   assert.notEqual(afterEdgeHold, beforeEdgeHold, "holding at the top edge did not scroll the real terminal");
   assert.ok(new Set(edgeViewportSamples).size > 1, `edge hold did not repeatedly move the actual xterm viewport: ${edgeViewportSamples.join(",")}`);
 
+  await perform([{ type: "pointer", id: "selection-mouse", parameters: { pointerType: "mouse" }, actions: [
+    { type: "pointerMove", x: endX, y: middleY, duration: 200 },
+  ] }]);
+  await sleep(200);
+  const beforeWheelSelectionState = await selectionState();
+  assert.equal(beforeWheelSelectionState.hasSelection, true, "selection was lost before active-selection wheel test");
+  assert.ok(beforeWheelSelectionState.selectionLength > 0, "selection length was empty before active-selection wheel test");
   const beforeWheelSelection = await screenText();
   const beforeWheelSelectionViewport = await viewportScrollTop();
-  await perform([{ type: "wheel", id: "selection-wheel", actions: [{ type: "scroll", x: endX, y: topY, deltaX: 0, deltaY: -900, duration: 300 }] }]);
+  await perform([{ type: "wheel", id: "selection-wheel", actions: [{ type: "scroll", x: endX, y: middleY, deltaX: 0, deltaY: -900, duration: 300 }] }]);
   await sleep(500);
   const afterWheelSelection = await screenText();
   const afterWheelSelectionViewport = await viewportScrollTop();
   assert.notEqual(afterWheelSelection, beforeWheelSelection, "wheel during active selection did not move history");
   assert.notEqual(afterWheelSelectionViewport, beforeWheelSelectionViewport, "wheel during active selection did not move the actual xterm viewport");
-  assert.ok(await selectionNodes() > 0, "active xterm selection was lost while scrolling");
+  const afterWheelSelectionState = await selectionState();
+  assert.equal(afterWheelSelectionState.hasSelection, true, "active xterm selection was lost while scrolling");
+  assert.equal(afterWheelSelectionState.selectionLength, beforeWheelSelectionState.selectionLength, "wheel changed the active selection endpoint");
+
+  await perform([{ type: "pointer", id: "selection-mouse", parameters: { pointerType: "mouse" }, actions: [
+    { type: "pointerMove", x: Math.round(endX + rect.width * 0.1), y: Math.round(middleY - rect.height * 0.2), duration: 300 },
+  ] }]);
+  await sleep(300);
+  const afterContinueSelectionState = await selectionState();
+  assert.equal(afterContinueSelectionState.hasSelection, true, "selection was lost when pointer movement resumed");
+  assert.notEqual(afterContinueSelectionState.selectionLength, afterWheelSelectionState.selectionLength, "pointer movement did not continue the active selection");
 
   await perform([{ type: "pointer", id: "selection-mouse", parameters: { pointerType: "mouse" }, actions: [{ type: "pointerUp", button: 0 }] }]);
   await sleep(100);
-  assert.ok(await selectionNodes() > 0, "selection did not remain after mouseup");
+  const heldSelectionState = await selectionState();
+  assert.equal(heldSelectionState.hasSelection, true, "selection did not remain after mouseup");
+  assert.ok(heldSelectionState.selectionLength > 0, "selection length was empty after mouseup");
+  assert.ok(await selectionNodes() > 0, "selection highlight did not remain after mouseup");
   const releasedViewport = await viewportScrollTop();
   await sleep(200);
   assert.equal(await viewportScrollTop(), releasedViewport, "viewport kept moving after mouseup");

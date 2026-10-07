@@ -480,6 +480,7 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
   const [connected, setConnected] = useState(false);
   const [atLatest, setAtLatest] = useState(true);
   const [hasSelection, setHasSelection] = useState(false);
+  const [selectionLength, setSelectionLength] = useState(0);
   const [mobileKeysExpanded, setMobileKeysExpanded] = useState(() => storedBoolean(MOBILE_KEYS_STORAGE_KEY, false));
   const [mobileKeyGroup, setMobileKeyGroup] = useState<MobileKeyGroup>("basic");
 
@@ -647,7 +648,7 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
             terminal.reset();
             setHasSelection(false);
           }
-          terminal.write(frame.data ?? "", () => {
+          terminal.write((frame.data ?? "").replace(/\r?\n/g, "\r\n"), () => {
             if (!frame.done) return;
             historyCaptureStarted = false;
             historyCapturePending = false;
@@ -676,9 +677,13 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
     connect();
     const dataDisposable = terminal.onData((data) => send({ type: "input", data: encode(data) }));
     const scrollDisposable = terminal.onScroll(syncScrollState);
+    const syncSelectionMetadata = () => {
+      setHasSelection(terminal.hasSelection());
+      setSelectionLength(terminal.getSelection().length);
+    };
     const selectionDisposable = terminal.onSelectionChange(() => {
+      syncSelectionMetadata();
       const selected = terminal.hasSelection();
-      setHasSelection(selected);
       if (!selected && !selectionInProgress) {
         followOutput = isAtLatest();
       }
@@ -700,20 +705,31 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
       }
       return true;
     });
-    terminal.attachCustomWheelEventHandler((event) => {
+    const getWheelAmount = (event: WheelEvent) => {
       const unit = event.deltaMode === 1 ? 1 : event.deltaMode === 2 ? terminal.rows : 16;
-      const amount = Math.max(1, Math.round(Math.abs(event.deltaY) / unit)) * Math.sign(event.deltaY);
+      return Math.max(1, Math.round(Math.abs(event.deltaY) / unit)) * Math.sign(event.deltaY);
+    };
+    const scrollLocalWheel = (event: WheelEvent) => {
+      const amount = getWheelAmount(event);
       if (amount === 0) return false;
+      interactionState = transitionSelectionInteraction(interactionState, { type: "wheel", direction: amount < 0 ? "up" : "down" });
+      terminal.scrollLines(amount);
+      event.preventDefault();
+      return true;
+    };
+    terminal.attachCustomWheelEventHandler((event) => {
+      if (selectionInProgress && selectionHasMoved && canUseLocalScrollback()) {
+        scrollLocalWheel(event);
+        return false;
+      }
       if (!canUseLocalScrollback()) {
-        if (requestHistoryCapture(amount)) {
+        if (requestHistoryCapture(getWheelAmount(event))) {
           event.preventDefault();
           return false;
         }
         return true;
       }
-      interactionState = transitionSelectionInteraction(interactionState, { type: "wheel", direction: amount < 0 ? "up" : "down" });
-      terminal.scrollLines(amount);
-      event.preventDefault();
+      scrollLocalWheel(event);
       return false;
     });
     const observer = new ResizeObserver((entries) => {
@@ -815,6 +831,7 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
       if (!selectionInProgress || !(event.buttons & 1) || !canUseLocalScrollback()) return;
       selectionHasMoved = true;
       updateSelectionEdge(event);
+      window.setTimeout(syncSelectionMetadata, 0);
     };
     const onMouseUp = () => {
       finishSelection();
@@ -857,6 +874,11 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
       touchY = undefined;
       touchRemainder = 0;
     };
+    const onSelectionWheel = (event: WheelEvent) => {
+      if (!selectionInProgress || !selectionHasMoved || !canUseLocalScrollback()) return;
+      if (!scrollLocalWheel(event)) return;
+      event.stopPropagation();
+    };
     const touchOptions: AddEventListenerOptions = { passive: false };
     window.visualViewport?.addEventListener("resize", onViewportResize);
     window.visualViewport?.addEventListener("scroll", onViewportResize, { passive: true });
@@ -868,6 +890,7 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
     containerRef.current.addEventListener("mousedown", onMouseDown);
     window.addEventListener("mousemove", onMouseMove, true);
     document.addEventListener("mouseup", onMouseUp);
+    containerRef.current.addEventListener("wheel", onSelectionWheel, { capture: true, passive: false });
     containerRef.current.addEventListener("keydown", onContainerKeyDown, true);
     containerRef.current.addEventListener("touchstart", onTouchStart, touchOptions);
     containerRef.current.addEventListener("touchmove", onTouchMove, touchOptions);
@@ -910,6 +933,7 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
       containerRef.current?.removeEventListener("mousedown", onMouseDown);
       window.removeEventListener("mousemove", onMouseMove, true);
       document.removeEventListener("mouseup", onMouseUp);
+      containerRef.current?.removeEventListener("wheel", onSelectionWheel, true);
       containerRef.current?.removeEventListener("keydown", onContainerKeyDown, true);
       containerRef.current?.removeEventListener("touchstart", onTouchStart, touchOptions);
       containerRef.current?.removeEventListener("touchmove", onTouchMove, touchOptions);
@@ -944,7 +968,7 @@ function TerminalView({ session, onError, onConnected, displayPreferences, onAct
         : <>{control("Home", "\x1b[H")}{control("End", "\x1b[F")}{control("PgUp", "\x1b[5~")}{control("PgDn", "\x1b[6~")}<button type="button" onClick={jumpToLatest}>Latest</button></>;
   return <div className="terminal-pane">
     <div className="terminal-status"><span className={`status-dot ${connected ? "online" : "offline"}`} />{connected ? "Connected" : "Connecting…"}{!atLatest && <button type="button" className="latest-button" onClick={jumpToLatest}>Jump to latest</button>}</div>
-    <div className="terminal-container" ref={containerRef} />
+    <div className="terminal-container" ref={containerRef} data-has-selection={hasSelection} data-selection-length={selectionLength} />
     <div className="terminal-toolbar desktop-terminal-controls">{control("Esc", "\x1b")}{control("Ctrl", "\x03")}{control("Alt", "\x1b")}{control("Tab", "\t")}{control("↑", "\x1b[A")}{control("↓", "\x1b[B")}{control("←", "\x1b[D")}{control("→", "\x1b[C")}</div>
     {displayPreferences.functionKeys && <div className="terminal-toolbar function-keys desktop-terminal-controls">{FUNCTION_KEYS.map(([label, value]) => control(label, value))}</div>}
     <div className="terminal-toolbar secondary desktop-terminal-controls">{hasSelection && <button type="button" onClick={() => void copySelection()}>Copy selection</button>}{control("Ctrl+C", "\x03")}{control("Ctrl+D", "\x04")}{control("Ctrl+L", "\x0c")}{control("Ctrl+Z", "\x1a")}{control("Home", "\x1b[H")}{control("End", "\x1b[F")}{control("PgUp", "\x1b[5~")}{control("PgDn", "\x1b[6~")}<button type="button" onClick={() => scrollPage(-1)}>Scroll up</button><button type="button" onClick={() => scrollPage(1)}>Scroll down</button><button type="button" onClick={jumpToLatest}>Latest</button><button type="button" onClick={() => void paste()}>Paste clipboard</button></div>
