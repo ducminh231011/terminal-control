@@ -304,8 +304,8 @@ function wait(milliseconds) {
     if (!/MouseDragEnd1Pane\s+send-keys\s+-X\s+copy-selection-no-clear\s+\\;\s+send-keys\s+-X\s+stop-selection/.test(bindings)) {
       throw new Error(`managed tmux ${table} release binding does not preserve selection`);
     }
-    if (!/MouseDown1Pane\s+send-keys\s+-X\s+cancel/.test(bindings)) {
-      throw new Error(`managed tmux ${table} click binding does not cancel held selection`);
+    if (!/MouseDown1Pane\s+if-shell\s+-F\s+"#\{selection_present\}"/.test(bindings) || !bindings.includes("send-keys -X clear-selection") || !bindings.includes("send-keys -X cancel")) {
+      throw new Error(`managed tmux ${table} click binding does not clear held selection in copy mode`);
     }
   }
   const openSockets = [];

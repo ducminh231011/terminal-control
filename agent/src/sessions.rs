@@ -738,9 +738,11 @@ fn configure_managed_session(tmux_bin: &str, socket: Option<&str>, session: &str
                 "-T",
                 table,
                 "MouseDown1Pane",
-                "send-keys",
-                "-X",
-                "cancel",
+                "if-shell",
+                "-F",
+                "#{selection_present}",
+                "send-keys -X clear-selection",
+                "send-keys -X cancel",
             ])
             .status();
     }
